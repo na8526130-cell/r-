@@ -1,5 +1,5 @@
 import muxjs, { type Transmuxer, type TransmuxerOptions } from 'mux.js';
-import { stripDisguisedTsHeader } from './tsSync';
+import { stripDisguisedTsHeader } from './tsSync.ts';
 export { stripDisguisedTsHeader };
 
 const BOX_TEXT_DECODER = typeof TextDecoder !== 'undefined' ? new TextDecoder('latin1') : null;

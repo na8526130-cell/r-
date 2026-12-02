@@ -21,6 +21,7 @@ import type { FetchPageOptions } from './gas_fetcher.ts';
 import { GasScriptCache } from './gas_cache.ts';
 import { sanitizeSlug, validateExternalUrl } from './gas_security.ts';
 import {
+  extractPornhubGetMediaUrls,
   parseEropuruDetailFromHtml,
   parseEropuruPageFromHtml,
   parseHkenDetailPageFromHtml,
@@ -306,6 +307,34 @@ function readFetcherOptions(headers?: Record<string, string>): FetchPageOptions 
   return { flareSolverrUrl, cookie, userAgent };
 }
 
+const DEFAULT_NUKIBOOKS_WORKER_URL = 'https://nuki.a226219171717.workers.dev';
+
+function normalizeCdnBaseUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) {
+    return trimmed;
+  }
+  return '';
+}
+
+function resolveNukibooksWorkerBase(): string {
+  const props = getScriptProps();
+  const raw = (props?.getProperty('NUKIBOOKS_WORKER_URL') || '').trim();
+  return normalizeCdnBaseUrl(raw || DEFAULT_NUKIBOOKS_WORKER_URL);
+}
+
+function buildWorkerForwardHeaders(reqHeaders?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = {};
+  const solver = getHeaderCaseInsensitive(reqHeaders, 'x-flaresolverr-url');
+  const ua = getHeaderCaseInsensitive(reqHeaders, 'x-custom-ua');
+  const cookie = getHeaderCaseInsensitive(reqHeaders, 'x-custom-cookie');
+  if (solver && solver.trim()) headers['x-flaresolverr-url'] = solver.trim();
+  if (ua && ua.trim()) headers['x-custom-ua'] = ua.trim();
+  if (cookie && cookie.trim()) headers['x-custom-cookie'] = cookie.trim();
+  return headers;
+}
+
 function applyStreamHostHeaders(
   headers: Record<string, string>,
   rawUrl: string,
@@ -369,6 +398,12 @@ function applyStreamHostHeaders(
     ) {
       headers.Referer = 'https://sadie-shop.site/';
       headers.Origin = 'https://sadie-shop.site';
+    } else if (targetHost.includes('phncdn') || targetHost.includes('pornhub')) {
+      headers.Referer = 'https://jp.pornhub.com/';
+      headers.Origin = 'https://jp.pornhub.com';
+    } else if (targetHost.includes('twimg') || targetHost.includes('twrank')) {
+      headers.Referer = 'https://twrank.net/';
+      headers.Origin = 'https://twrank.net';
     }
   } catch {
     // ignore malformed URL
@@ -392,26 +427,168 @@ async function bridgeFetchText(
   };
 }
 
+function mergeCookieStrings(baseCookie?: string, setCookie?: string): string {
+  const parts: string[] = [];
+  const seenKeys = new Set<string>();
+  const addCookieText = (raw?: string) => {
+    if (!raw) return;
+    for (const seg of raw.split(';')) {
+      const trimmed = seg.trim();
+      const eq = trimmed.indexOf('=');
+      if (eq <= 0) continue;
+      const key = trimmed.slice(0, eq).trim();
+      const lowerKey = key.toLowerCase();
+      if (
+        lowerKey === 'path' ||
+        lowerKey === 'domain' ||
+        lowerKey === 'expires' ||
+        lowerKey === 'max-age' ||
+        lowerKey === 'samesite'
+      ) {
+        continue;
+      }
+      if (!seenKeys.has(lowerKey)) {
+        seenKeys.add(lowerKey);
+        parts.push(trimmed);
+      } else {
+        const idx = parts.findIndex((p) => p.slice(0, p.indexOf('=')).trim().toLowerCase() === lowerKey);
+        if (idx >= 0) parts[idx] = trimmed;
+      }
+    }
+  };
+  addCookieText(baseCookie);
+  addCookieText(setCookie);
+  return parts.join('; ');
+}
+
 async function resolvePornhubDetailWithFallback(
   targetUrl: string,
   initialHtml: string,
   finalUrl: string,
   opts: FetchPageOptions,
+  initialSetCookie?: string,
 ) {
-  let detail = parsePornhubDetailFromHtml(initialHtml, finalUrl);
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const primary = detail.streams[0];
-    if (!primary) break;
+  let currentHtml = initialHtml;
+  let currentFinalUrl = finalUrl;
+  let mergedCookie = mergeCookieStrings(opts.cookie, initialSetCookie);
+  let detail = parsePornhubDetailFromHtml(currentHtml, currentFinalUrl);
+  const ua = opts.userAgent?.trim() || DEFAULT_USER_AGENT;
+  const deadUrls = new Set<string>();
+  let needsGetMedia = detail.streams.length === 0;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const candidateStreams = detail.streams.filter((s) => !deadUrls.has(s.url));
+    const primary = candidateStreams[0];
+    if (!primary) {
+      needsGetMedia = true;
+      break;
+    }
     if (!primary.url.includes('hv-h.phncdn.com')) break;
     const probe = await bridgeFetchBinary(
       primary.url,
-      { 'User-Agent': opts.userAgent?.trim() || DEFAULT_USER_AGENT, Accept: '*/*' },
+      {
+        'User-Agent': ua,
+        Referer: 'https://jp.pornhub.com/',
+        Origin: 'https://jp.pornhub.com',
+        Accept: '*/*',
+      },
       { timeoutSec: 6, maxBytes: 512 * 1024 },
     );
     if (probe.ok) break;
+    deadUrls.add(primary.url);
+    needsGetMedia = true;
+    if (attempt === 2) break;
     const retryRes = await fetchTargetPage(targetUrl, opts);
     if (!retryRes.ok) break;
-    detail = parsePornhubDetailFromHtml(retryRes.html, retryRes.finalUrl);
+    currentHtml = retryRes.html;
+    currentFinalUrl = retryRes.finalUrl;
+    mergedCookie = mergeCookieStrings(mergedCookie, retryRes.setCookie);
+    detail = parsePornhubDetailFromHtml(currentHtml, currentFinalUrl);
+  }
+
+  const resolvedStreams: ExtractedStream[] = [];
+  for (const s of detail.streams) {
+    if (deadUrls.has(s.url)) continue;
+    if (s.url.includes('hv-h.phncdn.com')) {
+      const probe = await bridgeFetchBinary(
+        s.url,
+        {
+          'User-Agent': ua,
+          Referer: 'https://jp.pornhub.com/',
+          Origin: 'https://jp.pornhub.com',
+          Accept: '*/*',
+        },
+        { timeoutSec: 5, maxBytes: 256 * 1024 },
+      );
+      if (!probe.ok) {
+        deadUrls.add(s.url);
+        needsGetMedia = true;
+        continue;
+      }
+    }
+    resolvedStreams.push(s);
+  }
+
+  if ((needsGetMedia || resolvedStreams.length === 0) && !isQuotaCooldownActive()) {
+    const getMediaUrls = extractPornhubGetMediaUrls(currentHtml);
+    for (const gmUrl of getMediaUrls.slice(0, 2)) {
+      try {
+        const gmHeaders: Record<string, string> = {
+          'User-Agent': ua,
+          Referer: currentFinalUrl || 'https://jp.pornhub.com/',
+          Origin: 'https://jp.pornhub.com',
+          Accept: 'application/json, text/javascript, */*; q=0.01',
+          'X-Requested-With': 'XMLHttpRequest',
+        };
+        if (mergedCookie) {
+          gmHeaders.Cookie = mergedCookie;
+        }
+        const gmRes = await bridgeFetchBinary(gmUrl, gmHeaders, {
+          timeoutSec: 10,
+          maxBytes: 1024 * 1024,
+        });
+        if (!gmRes.ok) continue;
+        const parsedList = JSON.parse(gmRes.buffer.toString('utf8')) as Array<{
+          format?: string;
+          videoUrl?: string;
+          quality?: string | number | string[];
+          height?: number;
+        }>;
+        if (!Array.isArray(parsedList)) continue;
+        for (const item of parsedList) {
+          const videoUrl = (item.videoUrl ?? '').trim();
+          if (!videoUrl || (!videoUrl.startsWith('https://') && !videoUrl.startsWith('http://'))) {
+            continue;
+          }
+          if (resolvedStreams.some((s) => s.url === videoUrl)) continue;
+          const format = (item.format ?? '').toLowerCase();
+          const isHls = format === 'hls' || videoUrl.includes('.m3u8');
+          const qStr = Array.isArray(item.quality)
+            ? String(item.quality[0] ?? '')
+            : String(item.quality ?? item.height ?? 'auto');
+          const qLabel = /^\d+$/.test(qStr) ? `${qStr}p` : qStr || 'auto';
+          resolvedStreams.push({
+            label: `${qLabel} (${isHls ? 'HLS' : 'MP4'})`,
+            quality: qLabel,
+            url: videoUrl,
+            type: isHls ? 'hls' : 'mp4',
+            sourceType: videoUrl.includes('master.m3u8') ? 'master' : isHls ? 'variant' : 'direct',
+          });
+        }
+      } catch {
+        // Ignore individual get_media failure
+      }
+    }
+  }
+
+  if (resolvedStreams.length > 0) {
+    const scoreStream = (s: ExtractedStream): number => {
+      const qNum = Number.parseInt(s.quality.replace(/\D/g, ''), 10) || 0;
+      const hlsBonus = s.type === 'hls' ? 10000 : 0;
+      const hostBonus = s.url.includes('ev-h.phncdn.com') ? 20000 : 0;
+      return hostBonus + hlsBonus + qNum;
+    };
+    detail.streams = resolvedStreams.sort((a, b) => scoreStream(b) - scoreStream(a));
   }
   return detail;
 }
@@ -573,6 +750,7 @@ export async function gasApiDispatch(req: GasApiRequest): Promise<GasApiResponse
     return makeJsonResponse(200, {
       ok: true,
       hasServerFlareSolverr: Boolean((props?.getProperty('FLARESOLVERR_URL') || '').trim()),
+      nukibooksWorkerUrl: resolveNukibooksWorkerBase(),
     });
   }
 
@@ -1098,13 +1276,16 @@ export async function gasApiDispatch(req: GasApiRequest): Promise<GasApiResponse
           });
 
           if (!result.ok) {
+            const isTwrank403 = !result.cloudflareBlocked && result.status === 403;
             return {
               ok: false,
               status: 200,
               payload: {
                 ok: false,
                 cloudflareBlocked: result.cloudflareBlocked,
-                error: result.error,
+                error: isTwrank403
+                  ? 'twrank.net がアクセス制限 (HTTP 403) を返しています。海外サーバーIPが制限されているため、日本のプロキシ / FlareSolverr または接続設定からブラウザの Cookie を設定してお試しください。'
+                  : result.error,
                 targetUrl: target.toString(),
               },
             };
@@ -1292,7 +1473,10 @@ export async function gasApiDispatch(req: GasApiRequest): Promise<GasApiResponse
 
   if (method === 'GET' && pathname === '/api/sites/momon-ga/detail') {
     try {
-      const rawUrl = (query.get('url') ?? '').trim();
+      const rawUrl = (query.get('url') ?? '')
+        .trim()
+        .replace(/^http:\/\/((?:[a-z0-9-]+\.)*momon-ga\.(?:com|me)(?:\/|$))/i, 'https://$1')
+        .replace(/^http:\/\//i, 'https://');
       if (!rawUrl) {
         return makeJsonResponse(400, { ok: false, error: '漫画ページの URL を指定してください' });
       }
@@ -1698,8 +1882,8 @@ export async function gasApiDispatch(req: GasApiRequest): Promise<GasApiResponse
       query,
       {
         cacheKey: `hitomi:detail:${rawUrl}`,
-        ttlMs: 60 * 60 * 1000,
-        staleGraceMs: 6 * 60 * 60 * 1000,
+        ttlMs: 10 * 60 * 1000,
+        staleGraceMs: 30 * 60 * 1000,
         defaultError: 'Hitomi.la 作品の解析に失敗しました',
       },
       async () => {
@@ -1751,6 +1935,30 @@ export async function gasApiDispatch(req: GasApiRequest): Promise<GasApiResponse
         targetUrl = u.toString();
       }
 
+      const workerBase = resolveNukibooksWorkerBase();
+      if (workerBase && !isQuotaCooldownActive()) {
+        try {
+          const workerParams = new URLSearchParams({ page: String(page) });
+          if (category) workerParams.set('category', category);
+          if (sortType) workerParams.set('type', sortType);
+          if (q) workerParams.set('q', q);
+          if ((query.get('refresh') ?? '') === '1') workerParams.set('refresh', '1');
+          const workerRes = await fetch(
+            `${workerBase}/api/cf/nukibooks/list?${workerParams.toString()}`,
+            {
+              method: 'GET',
+              headers: buildWorkerForwardHeaders(reqHeaders),
+            },
+          );
+          const workerJson = (await workerRes.json()) as Record<string, unknown>;
+          if (workerRes.ok && workerJson?.ok === true && Array.isArray(workerJson.items)) {
+            return makeJsonResponse(200, workerJson);
+          }
+        } catch {
+          // Fall back to direct origin fetch if worker is unreachable or CF-blocked
+        }
+      }
+
       return await respondWithSiteCache(
         query,
         {
@@ -1780,11 +1988,57 @@ export async function gasApiDispatch(req: GasApiRequest): Promise<GasApiResponse
           }
 
           const parsed = parseNukibooksListFromHtml(result.html, page);
-          const itemsWithBase64 = await attachBase64Thumbnails(
-            parsed.items,
-            10,
-            'https://nukibooks.com/',
-          );
+          const thumbMap = new Map<string, string>();
+          if (workerBase && !isQuotaCooldownActive()) {
+            const cleanThumbUrls = Array.from(
+              new Set(parsed.items.map((item) => item.thumbnail).filter(Boolean)),
+            );
+            for (let i = 0; i < cleanThumbUrls.length; i += 12) {
+              const batch = cleanThumbUrls.slice(i, i + 12);
+              try {
+                const wRes = await fetch(`${workerBase}/api/cf/nukibooks/pages`, {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    ...buildWorkerForwardHeaders(reqHeaders),
+                  },
+                  body: JSON.stringify({ urls: batch, referer: 'https://nukibooks.com/' }),
+                });
+                const wJson = (await wRes.json()) as {
+                  ok?: boolean;
+                  images?: Array<{ url?: string; base64?: string }>;
+                };
+                if (wRes.ok && wJson?.ok && Array.isArray(wJson.images)) {
+                  for (const img of wJson.images) {
+                    if (img.url && img.base64 && img.base64.startsWith('data:image/')) {
+                      thumbMap.set(img.url, img.base64);
+                    }
+                  }
+                }
+              } catch {
+                // Fall back to origin thumbnails below
+              }
+            }
+          }
+
+          const remainingItems = parsed.items.filter((it) => it.thumbnail && !thumbMap.has(it.thumbnail));
+          const originConverted = remainingItems.length > 0
+            ? await attachBase64Thumbnails(remainingItems, 10, 'https://nukibooks.com/')
+            : [];
+          const originMap = new Map<string, string>();
+          for (let i = 0; i < remainingItems.length; i++) {
+            const convertedThumb = originConverted[i]?.thumbnail || '';
+            if (convertedThumb.startsWith('data:image/')) {
+              originMap.set(remainingItems[i].thumbnail, convertedThumb);
+            }
+          }
+
+          const itemsWithBase64 = parsed.items.map((item) => ({
+            ...item,
+            thumbnail: item.thumbnail
+              ? thumbMap.get(item.thumbnail) ?? originMap.get(item.thumbnail) ?? item.thumbnail
+              : '',
+          }));
 
           return {
             ok: true,
@@ -1823,6 +2077,28 @@ export async function gasApiDispatch(req: GasApiRequest): Promise<GasApiResponse
         requireHttps: true,
       });
 
+      const workerBase = resolveNukibooksWorkerBase();
+      if (workerBase && !isQuotaCooldownActive()) {
+        try {
+          const workerParams = new URLSearchParams({ url: validated.toString() });
+          if (rawId) workerParams.set('id', rawId);
+          if ((query.get('refresh') ?? '') === '1') workerParams.set('refresh', '1');
+          const workerRes = await fetch(
+            `${workerBase}/api/cf/nukibooks/detail?${workerParams.toString()}`,
+            {
+              method: 'GET',
+              headers: buildWorkerForwardHeaders(reqHeaders),
+            },
+          );
+          const workerJson = (await workerRes.json()) as Record<string, unknown>;
+          if (workerRes.ok && workerJson?.ok === true && workerJson.manga) {
+            return makeJsonResponse(200, workerJson);
+          }
+        } catch {
+          // Fall back to direct origin fetch if worker is unreachable or CF-blocked
+        }
+      }
+
       return await respondWithSiteCache(
         query,
         {
@@ -1852,11 +2128,40 @@ export async function gasApiDispatch(req: GasApiRequest): Promise<GasApiResponse
           }
 
           const detail = parseNukibooksDetailFromHtml(result.html, result.finalUrl);
-          const initialImages = await fetchImagesAsBase64Batch(
-            detail.pageUrls.slice(0, 10),
-            'https://nukibooks.com/',
-            8,
-          );
+          const firstTargets = detail.pageUrls.slice(0, 10);
+          const workerImages: Array<{ url: string; base64: string }> = [];
+          if (workerBase && !isQuotaCooldownActive()) {
+            try {
+              const wRes = await fetch(`${workerBase}/api/cf/nukibooks/pages`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...buildWorkerForwardHeaders(reqHeaders),
+                },
+                body: JSON.stringify({ urls: firstTargets, referer: 'https://nukibooks.com/' }),
+              });
+              const wJson = (await wRes.json()) as {
+                ok?: boolean;
+                images?: Array<{ url?: string; base64?: string }>;
+              };
+              if (wRes.ok && wJson?.ok && Array.isArray(wJson.images)) {
+                for (const img of wJson.images) {
+                  if (img.url && img.base64) {
+                    workerImages.push({ url: img.url, base64: img.base64 });
+                  }
+                }
+              }
+            } catch {
+              // Ignore and fallback below
+            }
+          }
+          const gotSet = new Set(workerImages.map((img) => img.url));
+          const missed = firstTargets.filter((u) => !gotSet.has(u));
+          const fallbackImgs =
+            missed.length > 0
+              ? await fetchImagesAsBase64Batch(missed, 'https://nukibooks.com/', 8)
+              : [];
+          const initialImages = [...workerImages, ...fallbackImgs];
 
           return {
             ok: true,
@@ -2563,15 +2868,45 @@ export async function gasApiDispatch(req: GasApiRequest): Promise<GasApiResponse
       const rawUrls = Array.isArray(parsedBody.urls) ? parsedBody.urls : [];
       let referer = 'https://momon-ga.com/';
       if (typeof parsedBody.referer === 'string' && parsedBody.referer.trim()) {
-        const validRef = await validateExternalUrl(parsedBody.referer.trim(), { requireHttps: true });
+        const normalizedRef = parsedBody.referer
+          .trim()
+          .replace(/^http:\/\/((?:[a-z0-9-]+\.)*momon-ga\.(?:com|me)(?:\/|$))/i, 'https://$1');
+        const validRef = await validateExternalUrl(normalizedRef, { requireHttps: true });
         referer = `${validRef.origin}/`;
       }
 
       const safeUrls: string[] = [];
       for (const item of rawUrls.slice(0, 20)) {
         if (typeof item !== 'string' || !item.trim()) continue;
-        const validated = await validateExternalUrl(item.trim(), { requireHttps: true });
+        const rawPageUrl = item.trim();
+        const normalizedPageUrl = referer.includes('momon-ga.') || /momon-ga\.(?:com|me)/i.test(rawPageUrl)
+          ? rawPageUrl.replace(/^http:\/\//i, 'https://')
+          : rawPageUrl;
+        const validated = await validateExternalUrl(normalizedPageUrl, { requireHttps: true });
         safeUrls.push(validated.toString());
+      }
+
+      const workerBase = resolveNukibooksWorkerBase();
+      if (workerBase && referer.includes('nukibooks.com') && !isQuotaCooldownActive()) {
+        try {
+          const workerRes = await fetch(`${workerBase}/api/cf/nukibooks/pages`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...buildWorkerForwardHeaders(reqHeaders),
+            },
+            body: JSON.stringify({ urls: safeUrls, referer }),
+          });
+          const workerJson = (await workerRes.json()) as {
+            ok?: boolean;
+            images?: Array<{ url: string; base64: string }>;
+          };
+          if (workerRes.ok && workerJson?.ok && Array.isArray(workerJson.images)) {
+            return makeJsonResponse(200, { ok: true, images: workerJson.images });
+          }
+        } catch {
+          // Fall back to direct batch fetch if worker is unreachable
+        }
       }
 
       const images = await fetchImagesAsBase64Batch(safeUrls, referer, 8);
@@ -2765,6 +3100,8 @@ export async function gasApiDispatch(req: GasApiRequest): Promise<GasApiResponse
             }
 
             const isTwrank503 = targetUrl.includes('twrank.net') && result.status === 503;
+            const isTwrank403 =
+              targetUrl.includes('twrank.net') && !result.cloudflareBlocked && result.status === 403;
             return {
               ok: false,
               status: 200,
@@ -2773,7 +3110,9 @@ export async function gasApiDispatch(req: GasApiRequest): Promise<GasApiResponse
                 cloudflareBlocked: result.cloudflareBlocked,
                 error: isTwrank503
                   ? 'twrank.net 側が一時的なアクセス制限 (HTTP 503) を返しています。10秒ほどおいて再度お試しください。'
-                  : result.error,
+                  : isTwrank403
+                    ? 'twrank.net がアクセス制限 (HTTP 403) を返しています。海外サーバーIPが制限されているため、日本のプロキシ / FlareSolverr または接続設定からブラウザの Cookie を設定してお試しください。'
+                    : result.error,
                 targetUrl,
               },
             };
@@ -2803,6 +3142,7 @@ export async function gasApiDispatch(req: GasApiRequest): Promise<GasApiResponse
               result.html,
               result.finalUrl,
               opts,
+              result.setCookie,
             );
             imgReferer = 'https://jp.pornhub.com/';
           } else {

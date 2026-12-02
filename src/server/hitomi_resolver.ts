@@ -67,14 +67,14 @@ let versionCache: { version: string; fetchedAt: number } | null = null;
 
 function parseGgScript(js: string): HitomiGg {
   const defaultMatch = js.match(/var\s+o\s*=\s*(\d+)/);
-  const altMatch = js.match(/o\s*=\s*(\d+)\s*;\s*break/);
-  const bMatch = js.match(/(?:b:\s*|gg\.b\s*=\s*)['"]([^'"]+)['"]/);
+  const altMatch = js.match(/o\s*=\s*(\d+)\s*;?\s*break/);
+  const bMatch = js.match(/(?:var\s+b\s*=\s*|b:\s*|gg\.b\s*=\s*)['"]([^'"]+)['"]/);
 
   const cases = new Set<number>();
-  const caseRegex = /case\s+(\d+)\s*:/g;
+  const caseRegex = /case\s+(0[xX][0-9a-fA-F]+|\d+)\s*:/g;
   let m: RegExpExecArray | null;
   while ((m = caseRegex.exec(js)) !== null) {
-    const val = Number.parseInt(m[1], 10);
+    const val = Number(m[1]);
     if (Number.isFinite(val)) cases.add(val);
   }
 
@@ -91,7 +91,7 @@ function parseGgScript(js: string): HitomiGg {
 }
 
 export async function fetchHitomiGg(fetchText: HitomiFetchTextFn): Promise<HitomiGg> {
-  if (ggCache && Date.now() - ggCache.fetchedAt < 10 * 60 * 1000) {
+  if (ggCache && Date.now() - ggCache.fetchedAt < 3 * 60 * 1000) {
     return ggCache;
   }
   const res = await fetchText(`${HITOMI_LTN_BASE}/gg.js`, {

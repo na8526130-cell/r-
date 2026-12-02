@@ -54,6 +54,7 @@ export interface FetchPageResult {
   finalUrl: string;
   cloudflareBlocked: boolean;
   viaFlareSolverr: boolean;
+  setCookie?: string;
   error?: string;
 }
 
@@ -632,6 +633,7 @@ export async function fetchTargetPage(
         finalUrl: fastRes.finalUrl || validatedTarget.toString(),
         cloudflareBlocked: false,
         viaFlareSolverr: true,
+        setCookie: fastRes.setCookie || cachedCf.cookie,
       };
     }
     cfSessionCache.delete(targetHost);
@@ -757,6 +759,7 @@ export async function fetchTargetPage(
     finalUrl: res.finalUrl || validatedTarget.toString(),
     cloudflareBlocked: false,
     viaFlareSolverr: false,
+    setCookie: res.setCookie,
   };
 }
 

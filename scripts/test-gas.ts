@@ -2541,6 +2541,269 @@ test('15. おかず共有 (Okazu Share): chunked upload, 50-char title, 100-char
   }
 });
 
+test('16. Regression fixes for momon-ga HTTP, Hitomi gg.js, Pornhub get_media, NukiBooks Worker in GAS, Twrank 403', async () => {
+  const pw = 'reg-pass';
+  let sawPornhubCookie = '';
+  const workerCalls: string[] = [];
+
+  const sim = new GasSimulatorEnvironment({
+    initialScriptProperties: {
+      APP_PASSWORD_HASH: makeTestPasswordHash(pw),
+      SESSION_SECRET: 'regression-secret',
+    },
+    upstreamHandler: (req): MockUpstreamResponse => {
+      const u = new URL(req.url);
+      const host = u.hostname.toLowerCase();
+
+      if (/\.(png|jpg|jpeg|webp|gif)(\?|$)/i.test(u.pathname)) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+          body: TINY_PNG,
+        };
+      }
+
+      if (host.includes('momon-ga.com')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+          body: `
+            <html><body>
+              <h1>モモンガHTTPS正規化テスト</h1>
+              <div id="post-hentai">
+                <img src="http://z3.momon-ga.me/galleries/99/01.png" />
+              </div>
+            </body></html>
+          `,
+        };
+      }
+
+      if (host === 'ltn.gold-usergeneratedcontent.net' && u.pathname.endsWith('/gg.js')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/javascript' },
+          body: `
+            'use strict';
+            var gg = {
+              m: function(g) {
+                var o = 0;
+                switch (g) {
+                  case 2704: o = 1; break;
+                }
+                return o;
+              },
+              b: '1796212801/'
+            };
+          `,
+        };
+      }
+
+      if (host === 'ltn.gold-usergeneratedcontent.net' && u.pathname.includes('/galleries/900001.js')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/javascript' },
+          body: `var galleryinfo = ${JSON.stringify({
+            id: '900001',
+            title: 'Hitomi Switch Case Test',
+            language: 'japanese',
+            type: 'doujinshi',
+            tags: [{ tag: 'original' }],
+            files: [
+              {
+                name: '01.png',
+                hash: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abc90a',
+                hasavif: 0,
+                haswebp: 1,
+                width: 800,
+                height: 1200,
+              },
+            ],
+          })};`,
+        };
+      }
+
+      if (host === 'jp.pornhub.com' && u.pathname.includes('/view_video.php')) {
+        return {
+          status: 200,
+          headers: {
+            'content-type': 'text/html',
+            'set-cookie': 'bs=phsession123; Path=/; HttpOnly',
+          },
+          body: `
+            <html><body>
+              <h1>Pornhub GetMedia Fallback</h1>
+              <script>
+                var flashvars_12345 = ${JSON.stringify({
+                  video_title: 'Pornhub GetMedia Fallback',
+                  image_url: 'https://cdn-img.pornhub.com/thumb.png',
+                  mediaDefinitions: [
+                    {
+                      format: 'hls',
+                      quality: '1080',
+                      videoUrl: 'https://hv-h.phncdn.com/hls/videos/dead/1080P.m3u8',
+                    },
+                    {
+                      format: 'mp4',
+                      quality: ['1080', '720'],
+                      videoUrl: 'https://jp.pornhub.com/video/get_media?s=sig123',
+                    },
+                  ],
+                })};
+              </script>
+            </body></html>
+          `,
+        };
+      }
+
+      if (host === 'jp.pornhub.com' && u.pathname === '/video/get_media') {
+        sawPornhubCookie = req.headers.Cookie || req.headers.cookie || '';
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify([
+            {
+              format: 'mp4',
+              quality: '1080',
+              videoUrl: 'https://ev.phncdn.com/videos/ev_1080p.mp4',
+            },
+            {
+              format: 'mp4',
+              quality: '720',
+              videoUrl: 'https://ev.phncdn.com/videos/ev_720p.mp4',
+            },
+          ]),
+        };
+      }
+
+      if (host === 'hv-h.phncdn.com') {
+        return { status: 410, headers: { 'content-type': 'text/plain' }, body: 'Gone' };
+      }
+
+      if (host === 'nuki.a226219171717.workers.dev') {
+        workerCalls.push(u.pathname);
+        if (u.pathname === '/api/cf/nukibooks/list') {
+          return {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              ok: true,
+              items: [
+                {
+                  id: '3641944',
+                  title: 'Worker NukiBooks Item',
+                  thumbnail: `data:image/png;base64,${TINY_PNG.toString('base64')}`,
+                  url: 'https://nukibooks.com/articles/3641944',
+                },
+              ],
+              pagination: { currentPage: 1, hasNext: true, hasPrev: false },
+            }),
+          };
+        }
+      }
+
+      if (host === 'twrank.net') {
+        return {
+          status: 403,
+          headers: { 'content-type': 'text/html' },
+          body: '<html><title>403 Forbidden</title><body>Copyright XSERVER Inc.</body></html>',
+        };
+      }
+
+      return { status: 404, headers: {}, body: 'not found' };
+    },
+  });
+
+  const token = loginInSim(sim, pw);
+
+  // 1. Health exposes nukibooksWorkerUrl
+  const health = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/health',
+  });
+  assert.equal(health.status, 200);
+  assert.equal(health.json.nukibooksWorkerUrl, 'https://nuki.a226219171717.workers.dev');
+
+  // 2. momon-ga http:// detail URL & http:// page URL normalize cleanly
+  const mmDetail = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: `/api/sites/momon-ga/detail?url=${encodeURIComponent('http://momon-ga.com/fanzine/99/')}`,
+    headers: authHeader(token),
+  });
+  assert.equal(mmDetail.status, 200);
+  assert.equal(mmDetail.json.ok, true);
+  assert.equal(mmDetail.json.manga.pageUrls[0], 'https://z3.momon-ga.me/galleries/99/01.png');
+
+  const mmPages = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'POST',
+    path: '/api/manga/pages',
+    headers: { 'Content-Type': 'application/json', ...authHeader(token) },
+    body: JSON.stringify({
+      urls: ['http://z3.momon-ga.me/galleries/99/01.png'],
+      referer: 'http://momon-ga.com/',
+    }),
+  });
+  assert.equal(mmPages.status, 200);
+  assert.equal(mmPages.json.ok, true);
+  assert.equal(mmPages.json.images[0].url, 'https://z3.momon-ga.me/galleries/99/01.png');
+
+  // 3. Hitomi switch(g) -> w2 subdomain (never aa.) + current b path
+  const hitDetail = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/hitomi/detail?id=900001',
+    headers: authHeader(token),
+  });
+  assert.equal(hitDetail.status, 200);
+  assert.equal(hitDetail.json.ok, true);
+  const page0 = String(hitDetail.json.manga.pageUrls[0]);
+  assert.ok(!page0.includes('aa.gold-usergeneratedcontent.net'), `Unexpected aa subdomain: ${page0}`);
+  assert.ok(
+    page0.startsWith('https://w2.gold-usergeneratedcontent.net/1796212801/'),
+    `Expected w2 with 1796212801/, got ${page0}`,
+  );
+
+  // 4. Pornhub 410 hv-h HLS falls back to get_media with Set-Cookie -> ev.phncdn.com MP4
+  const phDetail = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/video?site=pornhub&slug=phdead410',
+    headers: authHeader(token),
+  });
+  assert.equal(phDetail.status, 200);
+  assert.equal(phDetail.json.ok, true);
+  assert.ok(sawPornhubCookie.includes('bs=phsession123'), `Expected cookie passed, got ${sawPornhubCookie}`);
+  assert.ok(
+    phDetail.json.video.streams.some((s: { url: string }) =>
+      s.url.includes('ev.phncdn.com/videos/ev_1080p.mp4'),
+    ),
+    `Expected ev.phncdn.com stream, got ${JSON.stringify(phDetail.json.video.streams)}`,
+  );
+  assert.ok(
+    !phDetail.json.video.streams.some((s: { url: string }) => s.url.includes('hv-h.phncdn.com')),
+    'Dead hv-h stream should be stripped',
+  );
+
+  // 5. NukiBooks GAS uses Cloudflare Worker first
+  const nukiList = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/nukibooks/list?page=1',
+    headers: authHeader(token),
+  });
+  assert.equal(nukiList.status, 200);
+  assert.equal(nukiList.json.ok, true);
+  assert.equal(nukiList.json.items[0].title, 'Worker NukiBooks Item');
+  assert.ok(workerCalls.includes('/api/cf/nukibooks/list'));
+
+  // 6. Twrank 403 gives clear non-CF restriction error
+  const twList = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/twrank/list?period=daily&page=1',
+    headers: authHeader(token),
+  });
+  assert.equal(twList.status, 200);
+  assert.equal(twList.json.ok, false);
+  assert.equal(twList.json.cloudflareBlocked, false);
+  assert.ok(String(twList.json.error).includes('403'));
+});
+
 async function main() {
   let passed = 0;
   for (const t of tests) {

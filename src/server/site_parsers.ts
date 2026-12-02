@@ -425,8 +425,44 @@ export function parsePornhubDetailFromHtml(
   };
 }
 
+export function extractPornhubGetMediaUrls(html: string): string[] {
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  const fvMatch = html.match(/var\s+flashvars_\d+\s*=\s*(\{[\s\S]*?\});/);
+  if (fvMatch) {
+    try {
+      const data = JSON.parse(fvMatch[1]) as {
+        mediaDefinitions?: Array<{
+          videoUrl?: string;
+        }>;
+      };
+      for (const def of data.mediaDefinitions ?? []) {
+        const rawUrl = (def.videoUrl ?? '').trim();
+        if (rawUrl && rawUrl.includes('/video/get_media') && isSafeHttpUrl(rawUrl) && !seen.has(rawUrl)) {
+          seen.add(rawUrl);
+          urls.push(rawUrl);
+        }
+      }
+    } catch {
+      // Fallback to regex scan below
+    }
+  }
+  const regex = /(https?:\\?\/\\?\/[^"'\s<>]*pornhub\.com\\?\/video\\?\/get_media[^"'\s<>]*)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(html)) !== null) {
+    const clean = m[1].replace(/\\\//g, '/').replace(/&amp;/g, '&').trim();
+    if (isSafeHttpUrl(clean) && !seen.has(clean)) {
+      seen.add(clean);
+      urls.push(clean);
+    }
+  }
+  return urls;
+}
+
 function normalizeMomongaHttps(rawUrl: string): string {
-  return rawUrl.replace(/^http:\/\/((?:[a-z0-9-]+\.)*momon-ga\.(?:com|me)(?:\/|$))/i, 'https://$1');
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  return trimmed.replace(/^http:\/\//i, 'https://');
 }
 
 export function parseMomongaListFromHtml(
