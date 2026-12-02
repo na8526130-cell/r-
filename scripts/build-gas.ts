@@ -299,7 +299,7 @@ async function buildGasCodeGs(): Promise<string> {
       loader: 'ts',
       target: 'es2017',
       format: 'iife',
-      minify: true,
+      minify: false,
       charset: 'ascii',
       sourcefile: polyfillsPath,
     }).code,
@@ -317,7 +317,7 @@ async function buildGasCodeGs(): Promise<string> {
     mainFields: ['browser', 'module', 'main'],
     conditions: ['browser', 'import', 'default'],
     target: 'es2017',
-    minify: true,
+    minify: false,
     charset: 'ascii',
     plugins: [createGasEsbuildPlugin()],
     define: {
@@ -424,20 +424,31 @@ function gasFetchBinaryBase64(req) {
 }
 
 async function buildGasIndexHtml(): Promise<string> {
-  await viteBuild({
-    root: ROOT_DIR,
-    logLevel: 'silent',
-    build: {
-      outDir: 'dist',
-      emptyOutDir: true,
-      assetsInlineLimit: 100000000,
-      rolldownOptions: {
-        output: {
-          codeSplitting: false,
+  const prevNodeEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  try {
+    await viteBuild({
+      root: ROOT_DIR,
+      mode: 'production',
+      logLevel: 'silent',
+      build: {
+        outDir: 'dist',
+        emptyOutDir: true,
+        assetsInlineLimit: 100000000,
+        rolldownOptions: {
+          output: {
+            codeSplitting: false,
+          },
         },
       },
-    },
-  });
+    });
+  } finally {
+    if (prevNodeEnv === undefined) {
+      delete process.env.NODE_ENV;
+    } else {
+      process.env.NODE_ENV = prevNodeEnv;
+    }
+  }
 
   const distDir = path.join(ROOT_DIR, 'dist');
   let html = await fs.promises.readFile(path.join(distDir, 'index.html'), 'utf8');
