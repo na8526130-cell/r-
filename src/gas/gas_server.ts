@@ -74,6 +74,12 @@ import {
   fetchMangarawMangaInfo,
 } from '../server/mangaraw_resolver.ts';
 import {
+  browseStripchat,
+  fetchStripchatDetail,
+  isStripchatOrDoppioUrl,
+  preprocessStripchatM3u8,
+} from '../server/stripchat_resolver.ts';
+import {
   gasAbortOkazuUpload,
   gasAddOkazuComment,
   gasAppendOkazuUploadChunk,
@@ -106,7 +112,8 @@ interface ParsedHlsVariant {
 }
 
 function parseHlsMasterVariants(manifestText: string, baseUrl: string): ParsedHlsVariant[] {
-  const lines = manifestText.split(/\r?\n/);
+  const normalizedManifest = preprocessStripchatM3u8(manifestText, baseUrl);
+  const lines = normalizedManifest.split(/\r?\n/);
   const variants: ParsedHlsVariant[] = [];
 
   for (let i = 0; i < lines.length; i++) {
@@ -404,6 +411,13 @@ function applyStreamHostHeaders(
     } else if (targetHost.includes('twimg') || targetHost.includes('twrank')) {
       headers.Referer = 'https://twrank.net/';
       headers.Origin = 'https://twrank.net';
+    } else if (
+      targetHost.includes('doppiocdn.') ||
+      targetHost.includes('stripchat.') ||
+      targetHost.includes('strpst.com')
+    ) {
+      headers.Referer = 'https://stripchat.com/';
+      headers.Origin = 'https://stripchat.com';
     }
   } catch {
     // ignore malformed URL
@@ -614,7 +628,9 @@ function rewriteM3u8Manifest(
     }
   };
 
-  return manifestText
+  const normalizedManifest = preprocessStripchatM3u8(manifestText, baseUrl);
+
+  return normalizedManifest
     .split(/\r?\n/)
     .map((line) => {
       const trimmed = line.trim();
@@ -1312,6 +1328,53 @@ export async function gasApiDispatch(req: GasApiRequest): Promise<GasApiResponse
       return makeJsonResponse(400, {
         ok: false,
         error: err instanceof Error ? err.message : 'twrank.net の取得に失敗しました',
+      });
+    }
+  }
+
+  // 2.5 Stripchat (stripchat.app)
+  if (method === 'GET' && pathname === '/api/sites/stripchat/list') {
+    try {
+      const category = (query.get('category') ?? 'girls').trim().toLowerCase() || 'girls';
+      const q = (query.get('q') ?? '').trim();
+      const page = Math.max(1, Number.parseInt(query.get('page') ?? '1', 10) || 1);
+
+      return await respondWithSiteCache(
+        query,
+        {
+          cacheKey: `stripchat:cat=${category}:q=${q}:p${page}`,
+          ttlMs: 90 * 1000,
+          staleGraceMs: 5 * 60 * 1000,
+          defaultError: 'stripchat.app の取得に失敗しました',
+        },
+        async () => {
+          const opts = readFetcherOptions(reqHeaders);
+          const parsed = await browseStripchat({
+            category,
+            q,
+            page,
+            ua: opts.userAgent,
+          });
+          const videos = await attachBase64Thumbnails(
+            parsed.videos,
+            8,
+            'https://stripchat.com/',
+          );
+          return {
+            ok: true,
+            skipCache: videos.length === 0 && !q,
+            payload: {
+              ok: true,
+              videos,
+              pagination: parsed.pagination,
+            },
+          };
+        },
+      );
+    } catch (err) {
+      return makeJsonResponse(400, {
+        ok: false,
+        error: err instanceof Error ? err.message : 'stripchat.app の取得に失敗しました',
       });
     }
   }
@@ -2933,19 +2996,26 @@ export async function gasApiDispatch(req: GasApiRequest): Promise<GasApiResponse
         });
         targetUrl = validated.toString();
       } else if (rawSlug) {
-        const slug = sanitizeSlug(rawSlug);
-        if (site === 'missav') {
-          targetUrl = `https://missav.ws/ja/${encodeURIComponent(slug)}`;
-        } else if (site === 'jable') {
-          targetUrl = `https://jable.tv/videos/${encodeURIComponent(slug)}/`;
-        } else if (site === 'xvideos') {
-          targetUrl = `https://www.xvideos.com/video.${encodeURIComponent(slug)}/video`;
-        } else if (site === 'twrank') {
-          targetUrl = `https://twrank.net/videos/${encodeURIComponent(slug)}`;
-        } else if (site === 'pornhub') {
-          targetUrl = `https://jp.pornhub.com/view_video.php?viewkey=${encodeURIComponent(slug)}`;
+        if (site === 'stripchat') {
+          if (!/^[a-zA-Z0-9_.-]{1,80}$/.test(rawSlug)) {
+            return makeJsonResponse(400, { ok: false, error: '有効なモデル名を指定してください' });
+          }
+          targetUrl = `https://stripchat.com/${encodeURIComponent(rawSlug)}`;
         } else {
-          targetUrl = `https://njavtv.com/ja/${encodeURIComponent(slug)}`;
+          const slug = sanitizeSlug(rawSlug);
+          if (site === 'missav') {
+            targetUrl = `https://missav.ws/ja/${encodeURIComponent(slug)}`;
+          } else if (site === 'jable') {
+            targetUrl = `https://jable.tv/videos/${encodeURIComponent(slug)}/`;
+          } else if (site === 'xvideos') {
+            targetUrl = `https://www.xvideos.com/video.${encodeURIComponent(slug)}/video`;
+          } else if (site === 'twrank') {
+            targetUrl = `https://twrank.net/videos/${encodeURIComponent(slug)}`;
+          } else if (site === 'pornhub') {
+            targetUrl = `https://jp.pornhub.com/view_video.php?viewkey=${encodeURIComponent(slug)}`;
+          } else {
+            targetUrl = `https://njavtv.com/ja/${encodeURIComponent(slug)}`;
+          }
         }
       } else {
         return makeJsonResponse(400, { ok: false, error: 'slug または url を指定してください' });
@@ -2962,16 +3032,41 @@ export async function gasApiDispatch(req: GasApiRequest): Promise<GasApiResponse
             .digest('hex')
             .slice(0, 12)}`
         : '';
+      const isStripchatTarget = site === 'stripchat' || targetUrl.includes('stripchat.');
 
       return await respondWithSiteCache(
         query,
         {
           cacheKey: `video:site=${site}:url=${targetUrl}${credSuffix}`,
-          ttlMs: 15 * 60 * 1000,
-          staleGraceMs: 4 * 60 * 60 * 1000,
+          ttlMs: isStripchatTarget ? 3 * 60 * 1000 : 15 * 60 * 1000,
+          staleGraceMs: isStripchatTarget ? 15 * 60 * 1000 : 4 * 60 * 60 * 1000,
           defaultError: '動画ページの解析に失敗しました',
         },
         async () => {
+          if (isStripchatTarget) {
+            const detail = await fetchStripchatDetail({
+              slug: rawSlug || undefined,
+              url: targetUrl,
+              ua: opts.userAgent,
+            });
+            detail.streams = detail.streams.filter(
+              (s) => !s.url.startsWith('/api/cdn/stripchat-live/'),
+            );
+            if (detail.poster) {
+              const posterB64 = await fetchImageAsBase64(detail.poster, 'https://stripchat.com/');
+              if (posterB64) detail.poster = posterB64;
+            }
+            return {
+              ok: true,
+              skipCache: detail.streams.length === 0,
+              payload: {
+                ok: true,
+                viaFlareSolverr: false,
+                video: detail,
+              },
+            };
+          }
+
           const isMissavTarget = site === 'missav' || targetUrl.includes('missav.');
           const isNjavTarget = site === 'njavtv' || targetUrl.includes('njavtv.');
           const isJableTarget = site === 'jable' || targetUrl.includes('jable.tv');
@@ -3381,6 +3476,9 @@ function inferImageReferer(hostname: string): string {
   if (h.includes('min-h.com')) return 'https://min-h.com/';
   if (h.includes('phncdn') || h.includes('pornhub')) return 'https://jp.pornhub.com/';
   if (h.includes('twimg') || h.includes('twrank')) return 'https://twrank.net/';
+  if (h.includes('doppiocdn.') || h.includes('stripchat.') || h.includes('strpst.com')) {
+    return 'https://stripchat.com/';
+  }
   if (h.includes('missav')) return 'https://missav.ws/';
   if (h.includes('mangaraw') || h.includes('mangarw') || h.includes('mangabuzz')) {
     return 'https://mangaraw.co.uk/';
@@ -3506,7 +3604,8 @@ export async function gasHlsProxy(req: GasHlsProxyRequest): Promise<GasHlsProxyR
     const validatedRef = refRaw ? (await validateExternalUrl(refRaw)).origin + '/' : undefined;
     const ua = String(req?.ua ?? '').trim() || DEFAULT_USER_AGENT;
     const rangeVal = req?.range && String(req.range).trim() ? String(req.range).trim() : '';
-    const isLikelyManifest = !rangeVal && targetRaw.toLowerCase().includes('.m3u8');
+    const isLikelyManifest =
+      !rangeVal && targetRaw.toLowerCase().includes('.m3u8') && !isStripchatOrDoppioUrl(targetRaw);
     const manifestCacheKey = isLikelyManifest ? `${targetRaw}|${validatedRef ?? ''}` : '';
     if (manifestCacheKey) {
       const cachedManifest = hlsManifestCache.get(manifestCacheKey);

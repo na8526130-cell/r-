@@ -2804,6 +2804,145 @@ test('16. Regression fixes for momon-ga HTTP, Hitomi gg.js, Pornhub get_media, N
   assert.ok(String(twList.json.error).includes('403'));
 });
 
+test('17. Stripchat live list, detail extraction & Mouflon PSCH v2 HLS proxy in GAS', () => {
+  const pw = 'stripchat-test-pw';
+  const sim = new GasSimulatorEnvironment({
+    initialScriptProperties: {
+      APP_PASSWORD_HASH: makeTestPasswordHash(pw),
+      SESSION_SECRET: 'stripchat-gas-secret',
+    },
+    upstreamHandler: (req): MockUpstreamResponse => {
+      const u = new URL(req.url);
+      const host = u.hostname.toLowerCase();
+
+      if (host.includes('doppiocdn.') && u.pathname.endsWith('.jpg')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+          body: TINY_PNG,
+        };
+      }
+      if (host.includes('doppiocdn.') && u.pathname.includes('/thumbs/')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+          body: TINY_PNG,
+        };
+      }
+      if (host === 'stripchat.com' && u.pathname === '/api/front/models') {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            models: [
+              {
+                id: 987654,
+                username: 'sample_model_01',
+                status: 'public',
+                isLive: true,
+                isHd: true,
+                country: 'jp',
+                groupShowTopic: 'テストライブ配信',
+                snapshotTimestamp: 1733100000,
+                viewersCount: 321,
+              },
+            ],
+            filteredCount: 1,
+          }),
+        };
+      }
+      if (host === 'stripchat.com' && u.pathname === '/sample_model_01') {
+        const state = {
+          viewCam: {
+            streamName: '987654',
+            topic: 'テストライブ配信',
+            tags: ['tagLanguageJapanese', 'ageTeen'],
+            model: {
+              id: 987654,
+              username: 'sample_model_01',
+              status: 'public',
+              country: 'jp',
+              previewUrl: 'https://img.doppiocdn.org/thumbs/1733100000/987654',
+            },
+          },
+        };
+        return {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+          body: `<html><script>window.__PRELOADED_STATE__ = ${JSON.stringify(state)};</script></html>`,
+        };
+      }
+      if (host.includes('doppiocdn.') && u.pathname.endsWith('_auto.m3u8')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/vnd.apple.mpegurl' },
+          body: [
+            '#EXTM3U',
+            '#EXT-X-MOUFLON:PSCH:v2:Zokee2OhPh9kugh4',
+            '#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1280x720',
+            'https://edge-hls.doppiocdn.media/hls/987654/987654_720p.m3u8',
+          ].join('\n'),
+        };
+      }
+      if (host.includes('doppiocdn.') && u.pathname.endsWith('_720p.m3u8')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/vnd.apple.mpegurl' },
+          body: [
+            '#EXTM3U',
+            '#EXT-X-TARGETDURATION:2',
+            '#EXT-X-MOUFLON:PSCH:v2:Zokee2OhPh9kugh4',
+            '#EXTINF:2.0,',
+            '987654_720p_100.mp4',
+          ].join('\n'),
+        };
+      }
+      return { status: 404, body: 'not found' };
+    },
+  });
+
+  const token = loginInSim(sim, pw);
+
+  const listRes = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/stripchat/list?category=teen&page=1',
+    headers: authHeader(token),
+  });
+  assert.equal(listRes.status, 200);
+  assert.equal(listRes.json.ok, true);
+  assert.equal(listRes.json.videos.length, 1);
+  assert.equal(listRes.json.videos[0].slug, 'sample_model_01');
+  assert.ok(String(listRes.json.videos[0].thumbnail).startsWith('data:image/png;base64,'));
+
+  const detailRes = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/video?site=stripchat&slug=sample_model_01',
+    headers: authHeader(token),
+  });
+  assert.equal(detailRes.status, 200);
+  assert.equal(detailRes.json.ok, true);
+  assert.equal(detailRes.json.video.slug, 'sample_model_01');
+  assert.ok(detailRes.json.video.streams.length >= 1);
+  assert.ok(
+    detailRes.json.video.streams.every(
+      (s: { url: string }) => !s.url.startsWith('/api/cdn/stripchat-live/'),
+    ),
+    'GAS detail should omit Node-only /api/cdn/stripchat-live/ stream',
+  );
+
+  const masterUrl = detailRes.json.video.streams[0].url;
+  const proxyMaster = sim.invokeRpc<{ ok: boolean; isM3u8: boolean; bodyText?: string }>(
+    'gasHlsProxy',
+    { url: masterUrl, ref: 'https://stripchat.com/' },
+  );
+  assert.equal(proxyMaster.ok, true);
+  assert.equal(proxyMaster.isM3u8, true);
+  assert.ok(
+    proxyMaster.bodyText?.includes('psch%3Dv2') && proxyMaster.bodyText?.includes('pkey%3DZokee2OhPh9kugh4'),
+    `Expected Mouflon PSCH v2 query params in rewritten master playlist, got:\n${proxyMaster.bodyText}`,
+  );
+});
+
 async function main() {
   let passed = 0;
   for (const t of tests) {

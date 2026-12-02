@@ -17667,7 +17667,12 @@ var __StreamLensGas = (() => {
     "pornhub.com",
     "mangaraw.co.uk",
     "www.mangaraw.co.uk",
-    "api.mangarw.com"
+    "api.mangarw.com",
+    "stripchat.com",
+    "www.stripchat.com",
+    "stripchat.app",
+    "stripchat.nl",
+    "stripchatgirls.com"
   ];
   function fetchTargetPage(targetUrl, options = {}) {
     var _a5, _b, _c, _d, _e, _f, _g, _h, _i, _j;
@@ -21074,6 +21079,515 @@ var __StreamLensGas = (() => {
     };
   }
 
+  // src/server/stripchat_resolver.ts
+  var STRIPCHAT_REFERER = "https://stripchat.com/";
+  var STRIPCHAT_MIRROR_HOSTS = [
+    "https://stripchat.com",
+    "https://stripchat.nl",
+    "https://stripchatgirls.com"
+  ];
+  var MOUFLON_PDKEYS = {
+    Zokee2OhPh9kugh4: "Quean4cai9boJa5a",
+    Zeechoej4aleeshi: "ubahjae7goPoodi6",
+    Ook7quaiNgiyuhai: "EQueeGh2kaewa3ch",
+    Fq6m2TO2ZeBkRPm9: "xb6di1NF9EFXHUwb",
+    GrRncsoByZmsiT6L: "NigHYyOD9l4rvAEb",
+    "1Dzcc6OjP73LKbtI": "Y64UVwX5RrIWnOLp",
+    N2oLovTIXb0o28Uj: "ABE7Sj8jh3oPM2ae"
+  };
+  var STREAM_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+  var STRIPCHAT_CATEGORY_MAP = {
+    girls: { primaryTag: "girls" },
+    japanese: { primaryTag: "girls", filterGroupTags: [["tagLanguageJapanese"]] },
+    asian: { primaryTag: "girls", filterGroupTags: [["ethnicityAsian"]] },
+    couples: { primaryTag: "couples" },
+    trans: { primaryTag: "trans" },
+    men: { primaryTag: "men" },
+    teen: { primaryTag: "girls", filterGroupTags: [["ageTeen"]] },
+    milf: { primaryTag: "girls", filterGroupTags: [["ageMilf"]] },
+    vr: { primaryTag: "girls", filterGroupTags: [["autoTagVr"]] },
+    new: { primaryTag: "girls", filterGroupTags: [["autoTagNew"]] }
+  };
+  function isStripchatOrDoppioUrl(rawUrl) {
+    try {
+      const host = new URL(rawUrl).hostname.toLowerCase();
+      return host.includes("doppiocdn.") || host.includes("stripchat.") || host.includes("strpst.com");
+    } catch (e) {
+      return false;
+    }
+  }
+  function pickAllSupportedMouflonPkeys(manifestText, playlistUrl) {
+    var _a5, _b;
+    const result = [];
+    if (playlistUrl) {
+      try {
+        const fromUrl = (_b = (_a5 = new URL(playlistUrl).searchParams.get("pkey")) == null ? void 0 : _a5.trim()) != null ? _b : "";
+        if (fromUrl && MOUFLON_PDKEYS[fromUrl]) {
+          result.push(fromUrl);
+        }
+      } catch (e) {
+      }
+    }
+    const matches = manifestText.matchAll(/#EXT-X-MOUFLON:PSCH:v2:([^\r\n]+)/g);
+    for (const m of matches) {
+      const key = m[1].trim();
+      if (MOUFLON_PDKEYS[key] && !result.includes(key)) {
+        result.push(key);
+      }
+    }
+    return result;
+  }
+  function pickSupportedMouflonPkey(manifestText, playlistUrl) {
+    var _a5;
+    return (_a5 = pickAllSupportedMouflonPkeys(manifestText, playlistUrl)[0]) != null ? _a5 : "";
+  }
+  function decodeMouflonUri(encodedUri, pdkey) {
+    const m = encodedUri.match(/^(.*\/[^/]+?_\d+_)([A-Za-z0-9+/=]+)(_\d+\.[a-z0-9]+(?:\?.*)?)$/i);
+    if (!m) {
+      return encodedUri;
+    }
+    try {
+      const hash = node_crypto_shim_default.createHash("sha256").update(pdkey).digest();
+      const reversed = m[2].split("").reverse().join("");
+      const padded = reversed + "=".repeat((4 - reversed.length % 4) % 4);
+      const raw = Buffer.from(padded, "base64");
+      const dec = Buffer.alloc(raw.length);
+      for (let i = 0; i < raw.length; i++) {
+        dec[i] = raw[i] ^ hash[i % 32];
+      }
+      const decodedPart = dec.toString("utf8");
+      if (!decodedPart || /[\x00-\x1f\s]/.test(decodedPart)) {
+        return encodedUri;
+      }
+      return `${m[1]}${decodedPart}${m[3]}`;
+    } catch (e) {
+      return encodedUri;
+    }
+  }
+  function preprocessStripchatM3u8(manifestText, playlistUrl) {
+    if (!manifestText.includes("#EXT-X-MOUFLON")) {
+      return manifestText;
+    }
+    const chosenPkey = pickSupportedMouflonPkey(manifestText, playlistUrl);
+    if (!chosenPkey) {
+      return manifestText;
+    }
+    const isMaster = manifestText.includes("#EXT-X-STREAM-INF");
+    if (isMaster) {
+      const lines2 = manifestText.split(/\r?\n/);
+      const out2 = [];
+      for (const line of lines2) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith("#EXT-X-MOUFLON:")) {
+          continue;
+        }
+        if (!trimmed || trimmed.startsWith("#")) {
+          out2.push(line);
+          continue;
+        }
+        try {
+          const abs = new URL(trimmed, playlistUrl);
+          abs.searchParams.set("psch", "v2");
+          abs.searchParams.set("pkey", chosenPkey);
+          out2.push(abs.toString());
+        } catch (e) {
+          out2.push(line);
+        }
+      }
+      return out2.join("\n");
+    }
+    const pdkey = MOUFLON_PDKEYS[chosenPkey];
+    if (!pdkey) {
+      return manifestText;
+    }
+    const lines = manifestText.split(/\r?\n/);
+    const out = [];
+    let pendingDecodedUri = null;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith("#EXT-X-MOUFLON:URI:")) {
+        const rawUri = trimmed.slice("#EXT-X-MOUFLON:URI:".length).trim();
+        pendingDecodedUri = decodeMouflonUri(rawUri, pdkey);
+        continue;
+      }
+      if (trimmed.startsWith("#EXT-X-MOUFLON:")) {
+        continue;
+      }
+      if (!trimmed || trimmed.startsWith("#")) {
+        out.push(line);
+        continue;
+      }
+      if (pendingDecodedUri) {
+        out.push(pendingDecodedUri);
+        pendingDecodedUri = null;
+      } else {
+        out.push(line);
+      }
+    }
+    return out.join("\n");
+  }
+  function mapStripchatModelToCard(model) {
+    var _a5, _b, _c;
+    const username = String((_a5 = model.username) != null ? _a5 : "").trim();
+    if (!username) return null;
+    const idStr = model.id ? String(model.id) : "";
+    const snapTs = model.snapshotTimestamp ? String(model.snapshotTimestamp) : "";
+    const thumbnail = (snapTs && idStr ? `https://img.doppiocdn.org/thumbs/${snapTs}/${idStr}` : "") || model.previewUrlThumbBig || model.previewUrlThumbSmall || model.previewUrl || model.avatarUrl || "";
+    const topic = String((_b = model.groupShowTopic) != null ? _b : "").trim();
+    const title = topic ? `${username} \u2014 ${topic}` : username;
+    const country = String((_c = model.country) != null ? _c : "").trim().toUpperCase();
+    const viewers = typeof model.viewersCount === "number" && model.viewersCount > 0 ? `${model.viewersCount}\u8996\u8074` : "";
+    const statusBadge = model.status && model.status !== "public" ? model.status === "groupShow" ? "\u6709\u6599\u30B0\u30EB\u30FC\u30D7" : model.status === "private" ? "\u30D7\u30E9\u30A4\u30D9\u30FC\u30C8" : model.status : "";
+    return {
+      slug: username,
+      code: country || "LIVE",
+      title,
+      thumbnail,
+      duration: model.isHd ? "HD LIVE" : "LIVE",
+      badge: statusBadge || viewers || (model.isVr ? "VR" : void 0),
+      url: `https://stripchat.com/${encodeURIComponent(username)}`
+    };
+  }
+  function fetchStripchatJson(pathAndQuery, ua) {
+    let lastError = "stripchat.app / stripchat.com \u3078\u306E\u63A5\u7D9A\u306B\u5931\u6557\u3057\u307E\u3057\u305F";
+    for (const host of STRIPCHAT_MIRROR_HOSTS) {
+      const targetUrl = `${host}${pathAndQuery}`;
+      const res = bridgeFetchBinary(
+        targetUrl,
+        {
+          "User-Agent": ua || DEFAULT_USER_AGENT,
+          Accept: "application/json, text/plain, */*",
+          "Accept-Language": "ja,en-US;q=0.9,en;q=0.8",
+          Referer: `${host}/`
+        },
+        { timeoutSec: 12, maxBytes: 4 * 1024 * 1024 }
+      );
+      if (res.ok && res.buffer.length > 0) {
+        return JSON.parse(res.buffer.toString("utf8"));
+      }
+      lastError = res.error || `HTTP ${res.status}`;
+    }
+    throw new Error(lastError);
+  }
+  function browseStripchat(options) {
+    var _a5, _b, _c, _d, _e, _f, _g, _h, _i, _j;
+    const category = ((_a5 = options.category) != null ? _a5 : "girls").trim().toLowerCase() || "girls";
+    const q = ((_b = options.q) != null ? _b : "").trim();
+    const page = Math.max(1, (_c = options.page) != null ? _c : 1);
+    const ua = ((_d = options.ua) == null ? void 0 : _d.trim()) || DEFAULT_USER_AGENT;
+    const limit = 24;
+    const offset = (page - 1) * limit;
+    if (q) {
+      if (q.length >= 3) {
+        const qs3 = new URLSearchParams({
+          query: q,
+          limit: String(limit),
+          primaryTag: "girls"
+        });
+        const data3 = fetchStripchatJson(
+          `/api/front/v4/models/search/group/all?${qs3.toString()}`,
+          ua
+        );
+        const seen = /* @__PURE__ */ new Set();
+        const videos3 = [];
+        const groupOrder = ["username", "topic", "tipMenu", "interest", "activity"];
+        for (const grp of groupOrder) {
+          const list = (_f = (_e = data3 == null ? void 0 : data3[grp]) == null ? void 0 : _e.models) != null ? _f : [];
+          for (const m of list) {
+            const card = mapStripchatModelToCard(m);
+            if (!card || seen.has(card.slug.toLowerCase())) continue;
+            seen.add(card.slug.toLowerCase());
+            videos3.push(card);
+          }
+        }
+        return {
+          videos: videos3,
+          pagination: {
+            currentPage: 1,
+            hasNext: false,
+            hasPrev: false,
+            totalPages: 1
+          }
+        };
+      }
+      const qs2 = new URLSearchParams({
+        limit: "100",
+        offset: "0",
+        primaryTag: "girls"
+      });
+      const data22 = fetchStripchatJson(
+        `/api/front/models?${qs2.toString()}`,
+        ua
+      );
+      const needle = q.toLowerCase();
+      const videos2 = ((_g = data22.models) != null ? _g : []).map(mapStripchatModelToCard).filter((v) => Boolean(v)).filter(
+        (v) => v.title.toLowerCase().includes(needle) || v.slug.toLowerCase().includes(needle) || v.code.toLowerCase().includes(needle)
+      );
+      return {
+        videos: videos2,
+        pagination: {
+          currentPage: 1,
+          hasNext: false,
+          hasPrev: false,
+          totalPages: 1
+        }
+      };
+    }
+    const spec = (_h = STRIPCHAT_CATEGORY_MAP[category]) != null ? _h : STRIPCHAT_CATEGORY_MAP.girls;
+    const qs = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset),
+      primaryTag: spec.primaryTag
+    });
+    if (spec.filterGroupTags) {
+      qs.set("filterGroupTags", JSON.stringify(spec.filterGroupTags));
+    }
+    const data2 = fetchStripchatJson(`/api/front/models?${qs.toString()}`, ua);
+    const videos = ((_i = data2.models) != null ? _i : []).filter((m) => m.isLive !== false && (!m.status || m.status === "public")).map(mapStripchatModelToCard).filter((v) => Boolean(v));
+    const total = typeof data2.filteredCount === "number" && data2.filteredCount > 0 ? data2.filteredCount : (_j = data2.totalCount) != null ? _j : videos.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    return {
+      videos,
+      pagination: {
+        currentPage: page,
+        hasNext: offset + limit < total && videos.length > 0,
+        hasPrev: page > 1,
+        totalPages
+      }
+    };
+  }
+  function parsePreloadedViewCam(html3) {
+    var _a5, _b, _c, _d, _e, _f, _g, _h, _i, _j;
+    const match = html3.match(/window\.__PRELOADED_STATE__\s*=\s*(\{[\s\S]*?\});?\s*<\/script>/);
+    if (!match) return null;
+    try {
+      const state = JSON.parse(match[1]);
+      const vc = state.viewCam;
+      if (!vc) return null;
+      return {
+        streamName: vc.streamName || (((_a5 = vc.model) == null ? void 0 : _a5.id) ? String(vc.model.id) : void 0),
+        id: (_b = vc.model) == null ? void 0 : _b.id,
+        username: (_c = vc.model) == null ? void 0 : _c.username,
+        status: (_d = vc.model) == null ? void 0 : _d.status,
+        topic: vc.topic,
+        previewUrl: (_e = vc.model) == null ? void 0 : _e.previewUrl,
+        tags: Array.isArray(vc.tags) ? vc.tags : [],
+        presets: Array.isArray((_f = vc.model) == null ? void 0 : _f.presets) ? vc.model.presets : [],
+        country: (_g = vc.model) == null ? void 0 : _g.country,
+        isHd: (_h = vc.model) == null ? void 0 : _h.isHd,
+        flashWidth: (_i = vc.broadcastConfig) == null ? void 0 : _i.flashWidth,
+        flashHeight: (_j = vc.broadcastConfig) == null ? void 0 : _j.flashHeight
+      };
+    } catch (e) {
+      return null;
+    }
+  }
+  function fetchStripchatDetail(options) {
+    var _a5, _b, _c, _d, _e, _f;
+    let username = ((_a5 = options.slug) != null ? _a5 : "").trim();
+    if (!username && options.url) {
+      try {
+        const u = new URL(options.url);
+        const parts = u.pathname.split("/").filter(Boolean);
+        username = decodeURIComponent((_b = parts[parts.length - 1]) != null ? _b : "");
+      } catch (e) {
+      }
+    }
+    if (!username || !/^[a-zA-Z0-9_.-]{1,80}$/.test(username)) {
+      throw new Error("\u6709\u52B9\u306A Stripchat \u30E2\u30C7\u30EB\u540D\u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044");
+    }
+    const ua = ((_c = options.ua) == null ? void 0 : _c.trim()) || DEFAULT_USER_AGENT;
+    const sourceUrl = `https://stripchat.com/${encodeURIComponent(username)}`;
+    let camInfo = null;
+    for (const host of STRIPCHAT_MIRROR_HOSTS) {
+      const pageRes = bridgeFetchBinary(
+        `${host}/${encodeURIComponent(username)}`,
+        {
+          "User-Agent": ua,
+          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          "Accept-Language": "ja,en-US;q=0.9,en;q=0.8"
+        },
+        { timeoutSec: 12, maxBytes: 4 * 1024 * 1024 }
+      );
+      if (pageRes.ok && pageRes.buffer.length > 0) {
+        camInfo = parsePreloadedViewCam(pageRes.buffer.toString("utf8"));
+        if (camInfo == null ? void 0 : camInfo.streamName) break;
+      }
+    }
+    let fallbackHlsPlaylist = "";
+    let fallbackThumb = "";
+    if (!(camInfo == null ? void 0 : camInfo.streamName) && username.length >= 3) {
+      try {
+        const searchRes = fetchStripchatJson(
+          `/api/front/v4/models/search/group/username?query=${encodeURIComponent(username)}&limit=10&primaryTag=girls`,
+          ua
+        );
+        const exact = ((_d = searchRes.models) != null ? _d : []).find(
+          (m) => {
+            var _a22;
+            return ((_a22 = m.username) == null ? void 0 : _a22.toLowerCase()) === username.toLowerCase();
+          }
+        );
+        if (exact) {
+          const sName = exact.streamName || (exact.id ? String(exact.id) : "");
+          fallbackHlsPlaylist = exact.hlsPlaylist || "";
+          fallbackThumb = (exact.snapshotTimestamp && exact.id ? `https://img.doppiocdn.org/thumbs/${exact.snapshotTimestamp}/${exact.id}` : "") || exact.previewUrlThumbBig || exact.previewUrl || "";
+          camInfo = {
+            streamName: sName || void 0,
+            id: exact.id,
+            username: exact.username,
+            status: exact.status,
+            topic: exact.groupShowTopic,
+            previewUrl: fallbackThumb,
+            presets: exact.presets,
+            country: exact.country,
+            isHd: exact.isHd
+          };
+        }
+      } catch (e) {
+      }
+    }
+    const displayName = (camInfo == null ? void 0 : camInfo.username) || username;
+    if ((camInfo == null ? void 0 : camInfo.status) && camInfo.status !== "public") {
+      const statusLabel = camInfo.status === "groupShow" ? "\u6709\u6599\u30B0\u30EB\u30FC\u30D7/\u30C1\u30B1\u30C3\u30C8\u30B7\u30E7\u30FC\u4E2D" : camInfo.status === "private" ? "\u30D7\u30E9\u30A4\u30D9\u30FC\u30C8\u914D\u4FE1\u4E2D" : camInfo.status === "p2p" ? "P2P\u914D\u4FE1\u4E2D" : camInfo.status;
+      throw new Error(
+        `${displayName} \u306F\u73FE\u5728\u7121\u6599\u516C\u958B\u914D\u4FE1\u4E2D\u3067\u306F\u3042\u308A\u307E\u305B\u3093\uFF08${statusLabel}\uFF09\u3002\u4ED6\u306E\u516C\u958B\u914D\u4FE1\u3092\u304A\u9078\u3073\u304F\u3060\u3055\u3044\u3002`
+      );
+    }
+    const streamName = ((camInfo == null ? void 0 : camInfo.streamName) || "").trim();
+    if (!streamName || !STREAM_NAME_RE.test(streamName)) {
+      throw new Error(`${username} \u306E\u30E9\u30A4\u30D6\u30B9\u30C8\u30EA\u30FC\u30E0\u60C5\u5831\u3092\u53D6\u5F97\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\uFF08\u30AA\u30D5\u30E9\u30A4\u30F3\u306E\u53EF\u80FD\u6027\u304C\u3042\u308A\u307E\u3059\uFF09`);
+    }
+    const probeHeaders = {
+      "User-Agent": ua,
+      Referer: STRIPCHAT_REFERER,
+      Origin: "https://stripchat.com",
+      Accept: "*/*"
+    };
+    const cdnMasters = [
+      {
+        label: "Stripchat Live HLS (Auto / ABR)",
+        quality: "auto",
+        baseMasterUrl: `https://edge-hls.doppiocdn.media/hls/${streamName}/master/${streamName}_auto.m3u8`
+      },
+      {
+        label: "Stripchat Live HLS (Mirror CDN)",
+        quality: "mirror",
+        baseMasterUrl: `https://edge-hls.doppiocdn.org/hls/${streamName}/master/${streamName}_auto.m3u8`
+      }
+    ];
+    const verifiedHlsStreams = [];
+    for (const cdn of cdnMasters) {
+      try {
+        const mRes = bridgeFetchBinary(cdn.baseMasterUrl, probeHeaders, {
+          timeoutSec: 8,
+          maxBytes: 512 * 1024
+        });
+        if (!mRes.ok || mRes.buffer.length === 0) continue;
+        const mText = mRes.buffer.toString("utf8");
+        const keys = pickAllSupportedMouflonPkeys(mText, mRes.finalUrl || cdn.baseMasterUrl);
+        const firstVariant = mText.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !l.startsWith("#"));
+        if (!firstVariant || keys.length === 0) {
+          verifiedHlsStreams.push({
+            label: cdn.label,
+            quality: cdn.quality,
+            url: cdn.baseMasterUrl,
+            type: "hls",
+            sourceType: "master",
+            referer: STRIPCHAT_REFERER
+          });
+          continue;
+        }
+        for (const candidateKey of keys.slice(0, 4)) {
+          try {
+            const probeVar = new URL(firstVariant, mRes.finalUrl || cdn.baseMasterUrl);
+            probeVar.searchParams.set("psch", "v2");
+            probeVar.searchParams.set("pkey", candidateKey);
+            const vRes = bridgeFetchBinary(probeVar.toString(), probeHeaders, {
+              timeoutSec: 6,
+              maxBytes: 256 * 1024
+            });
+            if (vRes.ok && vRes.buffer.length > 0) {
+              const vText = vRes.buffer.toString("utf8");
+              if (vText.includes("#EXTM3U") && !vText.includes("#EXT-X-MOUFLON-ADVERT")) {
+                verifiedHlsStreams.push({
+                  label: cdn.label,
+                  quality: cdn.quality,
+                  url: `${cdn.baseMasterUrl}?pkey=${encodeURIComponent(candidateKey)}`,
+                  type: "hls",
+                  sourceType: "master",
+                  referer: STRIPCHAT_REFERER
+                });
+                break;
+              }
+            }
+          } catch (e) {
+          }
+        }
+      } catch (e) {
+      }
+    }
+    let fallbackWorking = false;
+    if (fallbackHlsPlaylist) {
+      try {
+        const fbRes = bridgeFetchBinary(fallbackHlsPlaylist, probeHeaders, {
+          timeoutSec: 6,
+          maxBytes: 256 * 1024
+        });
+        if (fbRes.ok && fbRes.buffer.toString("utf8").includes("#EXTM3U")) {
+          fallbackWorking = true;
+        }
+      } catch (e) {
+      }
+    }
+    if (verifiedHlsStreams.length === 0 && !fallbackWorking) {
+      throw new Error(
+        `${displayName} \u306E\u914D\u4FE1\u30B9\u30C8\u30EA\u30FC\u30E0\u3092\u53D6\u5F97\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\uFF08\u6709\u6599\u30B7\u30E7\u30FC\u30FB\u975E\u516C\u958B\u307E\u305F\u306F\u30AA\u30D5\u30E9\u30A4\u30F3\u306E\u53EF\u80FD\u6027\u304C\u3042\u308A\u307E\u3059\uFF09\u3002`
+      );
+    }
+    const streams = [
+      ...verifiedHlsStreams,
+      {
+        label: "HTML5 \u30E9\u30A4\u30D6\u30B9\u30C8\u30EA\u30FC\u30E0 (fMP4)",
+        quality: "html5",
+        url: `/api/cdn/stripchat-live/${encodeURIComponent(streamName)}.mp4`,
+        type: "mp4",
+        sourceType: "direct",
+        referer: STRIPCHAT_REFERER
+      }
+    ];
+    if (fallbackHlsPlaylist && !streams.some((s) => s.url === fallbackHlsPlaylist)) {
+      streams.push({
+        label: "Stripchat Fallback HLS",
+        quality: "240p",
+        url: fallbackHlsPlaylist,
+        type: "hls",
+        sourceType: "variant",
+        referer: STRIPCHAT_REFERER
+      });
+    }
+    const topic = ((_e = camInfo == null ? void 0 : camInfo.topic) != null ? _e : "").trim();
+    const resolutionText = (camInfo == null ? void 0 : camInfo.flashWidth) && (camInfo == null ? void 0 : camInfo.flashHeight) ? `${camInfo.flashWidth}x${camInfo.flashHeight}` : "";
+    return {
+      slug: displayName,
+      code: (camInfo == null ? void 0 : camInfo.country) ? camInfo.country.toUpperCase() : "LIVE",
+      title: topic ? `${displayName} \u2014 ${topic}` : `${displayName} (Stripchat Live)`,
+      poster: (camInfo == null ? void 0 : camInfo.previewUrl) || fallbackThumb || "",
+      duration: (camInfo == null ? void 0 : camInfo.status) === "public" ? "LIVE (\u516C\u958B\u914D\u4FE1)" : `LIVE (${(camInfo == null ? void 0 : camInfo.status) || "online"})`,
+      releaseDate: resolutionText,
+      actresses: [displayName],
+      genres: ((_f = camInfo == null ? void 0 : camInfo.tags) != null ? _f : []).slice(0, 10).map((t) => ({
+        slug: t,
+        name: t.replace(/^(tagLanguage|ethnicity|age|bodyType|autoTag|subculture)/, ""),
+        url: sourceUrl
+      })),
+      maker: "stripchat.app",
+      description: topic || "stripchat.app / Stripchat \u30E9\u30A4\u30D6\u914D\u4FE1\u30B9\u30C8\u30EA\u30FC\u30E0",
+      sourceUrl,
+      streams
+    };
+  }
+
   // src/server/okazu_shared.ts
   var __defProp6 = Object.defineProperty;
   var __defProps3 = Object.defineProperties;
@@ -21974,7 +22488,8 @@ var __StreamLensGas = (() => {
   var loginAttemptCache = new GasScriptCache("login_rl_v1");
   var hlsManifestCache = new GasScriptCache("hls_m3u8_v1");
   function parseHlsMasterVariants(manifestText, baseUrl) {
-    const lines = manifestText.split(/\r?\n/);
+    const normalizedManifest = preprocessStripchatM3u8(manifestText, baseUrl);
+    const lines = normalizedManifest.split(/\r?\n/);
     const variants = [];
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].trim();
@@ -22201,6 +22716,9 @@ var __StreamLensGas = (() => {
       } else if (targetHost.includes("twimg") || targetHost.includes("twrank")) {
         headers.Referer = "https://twrank.net/";
         headers.Origin = "https://twrank.net";
+      } else if (targetHost.includes("doppiocdn.") || targetHost.includes("stripchat.") || targetHost.includes("strpst.com")) {
+        headers.Referer = "https://stripchat.com/";
+        headers.Origin = "https://stripchat.com";
       }
     } catch (e) {
     }
@@ -22371,7 +22889,8 @@ var __StreamLensGas = (() => {
         return rawRef;
       }
     };
-    return manifestText.split(/\r?\n/).map((line) => {
+    const normalizedManifest = preprocessStripchatM3u8(manifestText, baseUrl);
+    return normalizedManifest.split(/\r?\n/).map((line) => {
       const trimmed = line.trim();
       if (!trimmed) return line;
       if (trimmed.startsWith("#")) {
@@ -22439,7 +22958,7 @@ var __StreamLensGas = (() => {
     }
   }
   function gasApiDispatch(req) {
-    var _a5, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t, _u, _v, _w, _x, _y, _z, _A, _B, _C, _D, _E, _F, _G, _H, _I, _J, _K, _L, _M, _N, _O, _P, _Q, _R, _S, _T, _U, _V, _W, _X, _Y, _Z, __, _$, _aa, _ba, _ca, _da, _ea, _fa, _ga, _ha, _ia, _ja, _ka, _la, _ma, _na, _oa, _pa, _qa, _ra, _sa, _ta, _ua, _va, _wa, _xa, _ya, _za, _Aa, _Ba;
+    var _a5, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t, _u, _v, _w, _x, _y, _z, _A, _B, _C, _D, _E, _F, _G, _H, _I, _J, _K, _L, _M, _N, _O, _P, _Q, _R, _S, _T, _U, _V, _W, _X, _Y, _Z, __, _$, _aa, _ba, _ca, _da, _ea, _fa, _ga, _ha, _ia, _ja, _ka, _la, _ma, _na, _oa, _pa, _qa, _ra, _sa, _ta, _ua, _va, _wa, _xa, _ya, _za, _Aa, _Ba, _Ca, _Da, _Ea;
     const method = String(req.method || "GET").toUpperCase();
     const rawPath = String(req.path || "/api/health").trim();
     const normalizedPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
@@ -22974,11 +23493,55 @@ var __StreamLensGas = (() => {
         });
       }
     }
+    if (method === "GET" && pathname === "/api/sites/stripchat/list") {
+      try {
+        const category = ((_n = query.get("category")) != null ? _n : "girls").trim().toLowerCase() || "girls";
+        const q = ((_o = query.get("q")) != null ? _o : "").trim();
+        const page = Math.max(1, Number.parseInt((_p = query.get("page")) != null ? _p : "1", 10) || 1);
+        return respondWithSiteCache(
+          query,
+          {
+            cacheKey: `stripchat:cat=${category}:q=${q}:p${page}`,
+            ttlMs: 90 * 1e3,
+            staleGraceMs: 5 * 60 * 1e3,
+            defaultError: "stripchat.app \u306E\u53D6\u5F97\u306B\u5931\u6557\u3057\u307E\u3057\u305F"
+          },
+          () => {
+            const opts = readFetcherOptions(reqHeaders);
+            const parsed = browseStripchat({
+              category,
+              q,
+              page,
+              ua: opts.userAgent
+            });
+            const videos = attachBase64Thumbnails(
+              parsed.videos,
+              8,
+              "https://stripchat.com/"
+            );
+            return {
+              ok: true,
+              skipCache: videos.length === 0 && !q,
+              payload: {
+                ok: true,
+                videos,
+                pagination: parsed.pagination
+              }
+            };
+          }
+        );
+      } catch (err) {
+        return makeJsonResponse(400, {
+          ok: false,
+          error: err instanceof Error ? err.message : "stripchat.app \u306E\u53D6\u5F97\u306B\u5931\u6557\u3057\u307E\u3057\u305F"
+        });
+      }
+    }
     if (method === "GET" && pathname === "/api/sites/pornhub/list") {
       try {
-        const q = ((_n = query.get("q")) != null ? _n : "").trim();
-        const sort = ((_o = query.get("sort")) != null ? _o : "").trim();
-        const page = Math.max(1, Number.parseInt((_p = query.get("page")) != null ? _p : "1", 10) || 1);
+        const q = ((_q = query.get("q")) != null ? _q : "").trim();
+        const sort = ((_r = query.get("sort")) != null ? _r : "").trim();
+        const page = Math.max(1, Number.parseInt((_s = query.get("page")) != null ? _s : "1", 10) || 1);
         let target;
         if (q) {
           target = new URL("https://jp.pornhub.com/video/search");
@@ -23044,9 +23607,9 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/sites/momon-ga/list") {
       try {
-        const category = ((_q = query.get("category")) != null ? _q : "chin").trim();
-        const q = ((_r = query.get("q")) != null ? _r : "").trim();
-        const page = Math.max(1, Number.parseInt((_s = query.get("page")) != null ? _s : "1", 10) || 1);
+        const category = ((_t = query.get("category")) != null ? _t : "chin").trim();
+        const q = ((_u = query.get("q")) != null ? _u : "").trim();
+        const page = Math.max(1, Number.parseInt((_v = query.get("page")) != null ? _v : "1", 10) || 1);
         let basePath = "/cartoonist/chin/";
         if (category === "fanzine") basePath = "/fanzine/";
         else if (category === "magazine") basePath = "/magazine/";
@@ -23113,7 +23676,7 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/sites/momon-ga/detail") {
       try {
-        const rawUrl = ((_t = query.get("url")) != null ? _t : "").trim().replace(/^http:\/\/((?:[a-z0-9-]+\.)*momon-ga\.(?:com|me)(?:\/|$))/i, "https://$1").replace(/^http:\/\//i, "https://");
+        const rawUrl = ((_w = query.get("url")) != null ? _w : "").trim().replace(/^http:\/\/((?:[a-z0-9-]+\.)*momon-ga\.(?:com|me)(?:\/|$))/i, "https://$1").replace(/^http:\/\//i, "https://");
         if (!rawUrl) {
           return makeJsonResponse(400, { ok: false, error: "\u6F2B\u753B\u30DA\u30FC\u30B8\u306E URL \u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044" });
         }
@@ -23174,9 +23737,9 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/sites/pashalism/list") {
       try {
-        const category = ((_u = query.get("category")) != null ? _u : "").trim();
-        const q = ((_v = query.get("q")) != null ? _v : "").trim();
-        const page = Math.max(1, Number.parseInt((_w = query.get("page")) != null ? _w : "1", 10) || 1);
+        const category = ((_x = query.get("category")) != null ? _x : "").trim();
+        const q = ((_y = query.get("q")) != null ? _y : "").trim();
+        const page = Math.max(1, Number.parseInt((_z = query.get("page")) != null ? _z : "1", 10) || 1);
         let targetUrl = "https://pashalism.com/";
         if (q) {
           const u = new URL(
@@ -23241,7 +23804,7 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/sites/pashalism/detail") {
       try {
-        const rawUrl = ((_x = query.get("url")) != null ? _x : "").trim();
+        const rawUrl = ((_A = query.get("url")) != null ? _A : "").trim();
         if (!rawUrl) {
           return makeJsonResponse(400, { ok: false, error: "\u8A18\u4E8B URL \u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044" });
         }
@@ -23302,9 +23865,9 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/sites/eropuru/list") {
       try {
-        const rawPathParam = ((_y = query.get("path")) != null ? _y : "/").trim();
-        const page = Math.max(1, Number.parseInt((_z = query.get("p")) != null ? _z : "1", 10) || 1);
-        const sort = ((_A = query.get("s")) != null ? _A : "").trim();
+        const rawPathParam = ((_B = query.get("path")) != null ? _B : "/").trim();
+        const page = Math.max(1, Number.parseInt((_C = query.get("p")) != null ? _C : "1", 10) || 1);
+        const sort = ((_D = query.get("s")) != null ? _D : "").trim();
         const safePath = rawPathParam.startsWith("https://") ? rawPathParam : `https://www.eropuru.com${rawPathParam.startsWith("/") ? rawPathParam : `/${rawPathParam}`}`;
         const validated = validateExternalUrl(safePath, {
           allowedHosts: ["www.eropuru.com", "eropuru.com"],
@@ -23365,7 +23928,7 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/sites/eropuru/detail") {
       try {
-        const rawUrl = ((_B = query.get("url")) != null ? _B : "").trim();
+        const rawUrl = ((_E = query.get("url")) != null ? _E : "").trim();
         if (!rawUrl) {
           return makeJsonResponse(400, { ok: false, error: "\u4F5C\u54C1\u30DA\u30FC\u30B8 URL \u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044" });
         }
@@ -23425,9 +23988,9 @@ var __StreamLensGas = (() => {
       }
     }
     if (method === "GET" && pathname === "/api/sites/hitomi/list") {
-      const category = ((_C = query.get("category")) != null ? _C : "index").trim();
-      const q = ((_D = query.get("q")) != null ? _D : "").trim();
-      const page = Math.max(1, Number.parseInt((_E = query.get("page")) != null ? _E : "1", 10) || 1);
+      const category = ((_F = query.get("category")) != null ? _F : "index").trim();
+      const q = ((_G = query.get("q")) != null ? _G : "").trim();
+      const page = Math.max(1, Number.parseInt((_H = query.get("page")) != null ? _H : "1", 10) || 1);
       return respondWithSiteCache(
         query,
         {
@@ -23457,7 +24020,7 @@ var __StreamLensGas = (() => {
       );
     }
     if (method === "GET" && pathname === "/api/sites/hitomi/detail") {
-      const rawUrl = ((_G = (_F = query.get("url")) != null ? _F : query.get("id")) != null ? _G : "").trim();
+      const rawUrl = ((_J = (_I = query.get("url")) != null ? _I : query.get("id")) != null ? _J : "").trim();
       if (!rawUrl) {
         return makeJsonResponse(400, { ok: false, error: "\u4F5C\u54C1ID \u307E\u305F\u306F URL \u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044" });
       }
@@ -23492,10 +24055,10 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/sites/nukibooks/list") {
       try {
-        const category = ((_H = query.get("category")) != null ? _H : "").trim();
-        const sortType = ((_I = query.get("type")) != null ? _I : "").trim();
-        const q = ((_J = query.get("q")) != null ? _J : "").trim();
-        const page = Math.max(1, Number.parseInt((_K = query.get("page")) != null ? _K : "1", 10) || 1);
+        const category = ((_K = query.get("category")) != null ? _K : "").trim();
+        const sortType = ((_L = query.get("type")) != null ? _L : "").trim();
+        const q = ((_M = query.get("q")) != null ? _M : "").trim();
+        const page = Math.max(1, Number.parseInt((_N = query.get("page")) != null ? _N : "1", 10) || 1);
         let targetUrl = "https://nukibooks.com/";
         if (q) {
           const u = new URL("https://nukibooks.com/articles/search");
@@ -23519,7 +24082,7 @@ var __StreamLensGas = (() => {
             if (category) workerParams.set("category", category);
             if (sortType) workerParams.set("type", sortType);
             if (q) workerParams.set("q", q);
-            if (((_L = query.get("refresh")) != null ? _L : "") === "1") workerParams.set("refresh", "1");
+            if (((_O = query.get("refresh")) != null ? _O : "") === "1") workerParams.set("refresh", "1");
             const workerRes = fetch(
               `${workerBase}/api/cf/nukibooks/list?${workerParams.toString()}`,
               {
@@ -23623,8 +24186,8 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/sites/nukibooks/detail") {
       try {
-        const rawUrl = ((_M = query.get("url")) != null ? _M : "").trim();
-        const rawId = ((_N = query.get("id")) != null ? _N : "").trim();
+        const rawUrl = ((_P = query.get("url")) != null ? _P : "").trim();
+        const rawId = ((_Q = query.get("id")) != null ? _Q : "").trim();
         const target = rawUrl || (/^\d+$/.test(rawId) ? `https://nukibooks.com/articles/${rawId}` : "");
         if (!target) {
           return makeJsonResponse(400, {
@@ -23641,7 +24204,7 @@ var __StreamLensGas = (() => {
           try {
             const workerParams = new URLSearchParams({ url: validated.toString() });
             if (rawId) workerParams.set("id", rawId);
-            if (((_O = query.get("refresh")) != null ? _O : "") === "1") workerParams.set("refresh", "1");
+            if (((_R = query.get("refresh")) != null ? _R : "") === "1") workerParams.set("refresh", "1");
             const workerRes = fetch(
               `${workerBase}/api/cf/nukibooks/detail?${workerParams.toString()}`,
               {
@@ -23729,11 +24292,11 @@ var __StreamLensGas = (() => {
       }
     }
     if (method === "GET" && pathname === "/api/sites/mangaraw/list") {
-      const sort = ((_P = query.get("sort")) != null ? _P : "latest").trim();
-      const genre = ((_Q = query.get("genre")) != null ? _Q : "").trim();
-      const q = ((_R = query.get("q")) != null ? _R : "").trim();
-      const page = Math.max(1, Number.parseInt((_S = query.get("page")) != null ? _S : "1", 10) || 1);
-      const includeGenres = ((_T = query.get("includeGenres")) != null ? _T : "") === "1";
+      const sort = ((_S = query.get("sort")) != null ? _S : "latest").trim();
+      const genre = ((_T = query.get("genre")) != null ? _T : "").trim();
+      const q = ((_U = query.get("q")) != null ? _U : "").trim();
+      const page = Math.max(1, Number.parseInt((_V = query.get("page")) != null ? _V : "1", 10) || 1);
+      const includeGenres = ((_W = query.get("includeGenres")) != null ? _W : "") === "1";
       return respondWithSiteCache(
         query,
         {
@@ -23765,7 +24328,7 @@ var __StreamLensGas = (() => {
       );
     }
     if (method === "GET" && pathname === "/api/sites/mangaraw/manga") {
-      const id = ((_U = query.get("id")) != null ? _U : "").trim();
+      const id = ((_X = query.get("id")) != null ? _X : "").trim();
       if (!id) {
         return makeJsonResponse(400, { ok: false, error: "\u4F5C\u54C1ID\u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044" });
       }
@@ -23784,8 +24347,8 @@ var __StreamLensGas = (() => {
       );
     }
     if (method === "GET" && pathname === "/api/sites/mangaraw/detail") {
-      const rawId = ((_W = (_V = query.get("id")) != null ? _V : query.get("chapterId")) != null ? _W : "").trim();
-      const rawUrl = ((_X = query.get("url")) != null ? _X : "").trim();
+      const rawId = ((_Z = (_Y = query.get("id")) != null ? _Y : query.get("chapterId")) != null ? _Z : "").trim();
+      const rawUrl = ((__ = query.get("url")) != null ? __ : "").trim();
       let chapterId = rawId;
       if (!chapterId && rawUrl) {
         const m = rawUrl.match(/\/chapter\/(\d+)/);
@@ -23814,8 +24377,8 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/sites/xvideos/list") {
       try {
-        const q = ((_Y = query.get("q")) != null ? _Y : "").trim();
-        const page = Math.max(1, Number.parseInt((_Z = query.get("page")) != null ? _Z : "1", 10) || 1);
+        const q = ((_$ = query.get("q")) != null ? _$ : "").trim();
+        const page = Math.max(1, Number.parseInt((_aa = query.get("page")) != null ? _aa : "1", 10) || 1);
         let targetUrl = page > 1 ? `https://www.xvideos.com/new/${page}` : "https://www.xvideos.com/";
         if (q) {
           const u = new URL("https://www.xvideos.com/");
@@ -23874,16 +24437,16 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/sites/jable/list") {
       try {
-        const q = ((__ = query.get("q")) != null ? __ : "").trim();
-        const page = Math.max(1, Number.parseInt((_$ = query.get("page")) != null ? _$ : "1", 10) || 1);
+        const q = ((_ba = query.get("q")) != null ? _ba : "").trim();
+        const page = Math.max(1, Number.parseInt((_ca = query.get("page")) != null ? _ca : "1", 10) || 1);
         let targetUrl = page > 1 ? `https://jable.tv/latest-updates/${page}/?lang=jp` : "https://jable.tv/latest-updates/?lang=jp";
         if (q) {
           targetUrl = page > 1 ? `https://jable.tv/search/${encodeURIComponent(q)}/${page}/?lang=jp` : `https://jable.tv/search/${encodeURIComponent(q)}/?lang=jp`;
         }
         const opts = readFetcherOptions(reqHeaders);
-        const propSolver = (((_aa = getScriptProps()) == null ? void 0 : _aa.getProperty("FLARESOLVERR_URL")) || "").trim();
-        const hasSolver = Boolean(((_ba = opts.flareSolverrUrl) == null ? void 0 : _ba.trim()) || propSolver);
-        const hasDirectCreds = hasSolver || Boolean((_ca = opts.cookie) == null ? void 0 : _ca.trim());
+        const propSolver = (((_da = getScriptProps()) == null ? void 0 : _da.getProperty("FLARESOLVERR_URL")) || "").trim();
+        const hasSolver = Boolean(((_ea = opts.flareSolverrUrl) == null ? void 0 : _ea.trim()) || propSolver);
+        const hasDirectCreds = hasSolver || Boolean((_fa = opts.cookie) == null ? void 0 : _fa.trim());
         return respondWithSiteCache(
           query,
           {
@@ -23956,8 +24519,8 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/sites/xszav/list") {
       try {
-        const q = ((_da = query.get("q")) != null ? _da : "").trim();
-        const page = Math.max(1, Number.parseInt((_ea = query.get("page")) != null ? _ea : "1", 10) || 1);
+        const q = ((_ga = query.get("q")) != null ? _ga : "").trim();
+        const page = Math.max(1, Number.parseInt((_ha = query.get("page")) != null ? _ha : "1", 10) || 1);
         let targetUrl = page > 1 ? `https://jp.xsz-av.com/page/${page}/` : "https://jp.xsz-av.com/";
         if (q) {
           const u = new URL(
@@ -24041,9 +24604,9 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/sites/hken/list") {
       try {
-        const mode = ((_fa = query.get("mode")) != null ? _fa : "new").trim();
-        const q = ((_ga = query.get("q")) != null ? _ga : "").trim();
-        const page = Math.max(1, Number.parseInt((_ha = query.get("page")) != null ? _ha : "1", 10) || 1);
+        const mode = ((_ia = query.get("mode")) != null ? _ia : "new").trim();
+        const q = ((_ja = query.get("q")) != null ? _ja : "").trim();
+        const page = Math.max(1, Number.parseInt((_ka = query.get("page")) != null ? _ka : "1", 10) || 1);
         return respondWithSiteCache(
           query,
           {
@@ -24114,8 +24677,8 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/sites/hken/detail") {
       try {
-        const rawUrl = ((_ia = query.get("url")) != null ? _ia : "").trim();
-        const rawId = ((_ja = query.get("id")) != null ? _ja : "").trim();
+        const rawUrl = ((_la = query.get("url")) != null ? _la : "").trim();
+        const rawId = ((_ma = query.get("id")) != null ? _ma : "").trim();
         const target = rawUrl || (/^\d+$/.test(rawId) ? `https://www.h-ken.net/txt/contents/${rawId}/` : "");
         if (!target) {
           return makeJsonResponse(400, { ok: false, error: "\u4F5C\u54C1 URL \u307E\u305F\u306F ID \u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044" });
@@ -24195,9 +24758,9 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/sites/minh/list") {
       try {
-        const category = ((_ka = query.get("category")) != null ? _ka : "").trim();
-        const q = ((_la = query.get("q")) != null ? _la : "").trim();
-        const page = Math.max(1, Number.parseInt((_ma = query.get("page")) != null ? _ma : "1", 10) || 1);
+        const category = ((_na = query.get("category")) != null ? _na : "").trim();
+        const q = ((_oa = query.get("q")) != null ? _oa : "").trim();
+        const page = Math.max(1, Number.parseInt((_pa = query.get("page")) != null ? _pa : "1", 10) || 1);
         let targetUrl = page > 1 ? `https://min-h.com/page/${page}/` : "https://min-h.com/";
         if (q) {
           const u = new URL(page > 1 ? `https://min-h.com/page/${page}/` : "https://min-h.com/");
@@ -24264,7 +24827,7 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/sites/minh/detail") {
       try {
-        const rawUrl = ((_na = query.get("url")) != null ? _na : "").trim();
+        const rawUrl = ((_qa = query.get("url")) != null ? _qa : "").trim();
         if (!rawUrl) {
           return makeJsonResponse(400, { ok: false, error: "\u8A18\u4E8B URL \u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044" });
         }
@@ -24371,9 +24934,9 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/video") {
       try {
-        const site = ((_oa = query.get("site")) != null ? _oa : "").trim().toLowerCase();
-        const rawSlug = ((_pa = query.get("slug")) != null ? _pa : "").trim();
-        const rawUrl = ((_qa = query.get("url")) != null ? _qa : "").trim();
+        const site = ((_ra = query.get("site")) != null ? _ra : "").trim().toLowerCase();
+        const rawSlug = ((_sa = query.get("slug")) != null ? _sa : "").trim();
+        const rawUrl = ((_ta = query.get("url")) != null ? _ta : "").trim();
         let targetUrl = "";
         if (rawUrl) {
           const validated = validateExternalUrl(rawUrl, {
@@ -24381,38 +24944,69 @@ var __StreamLensGas = (() => {
           });
           targetUrl = validated.toString();
         } else if (rawSlug) {
-          const slug = sanitizeSlug(rawSlug);
-          if (site === "missav") {
-            targetUrl = `https://missav.ws/ja/${encodeURIComponent(slug)}`;
-          } else if (site === "jable") {
-            targetUrl = `https://jable.tv/videos/${encodeURIComponent(slug)}/`;
-          } else if (site === "xvideos") {
-            targetUrl = `https://www.xvideos.com/video.${encodeURIComponent(slug)}/video`;
-          } else if (site === "twrank") {
-            targetUrl = `https://twrank.net/videos/${encodeURIComponent(slug)}`;
-          } else if (site === "pornhub") {
-            targetUrl = `https://jp.pornhub.com/view_video.php?viewkey=${encodeURIComponent(slug)}`;
+          if (site === "stripchat") {
+            if (!/^[a-zA-Z0-9_.-]{1,80}$/.test(rawSlug)) {
+              return makeJsonResponse(400, { ok: false, error: "\u6709\u52B9\u306A\u30E2\u30C7\u30EB\u540D\u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044" });
+            }
+            targetUrl = `https://stripchat.com/${encodeURIComponent(rawSlug)}`;
           } else {
-            targetUrl = `https://njavtv.com/ja/${encodeURIComponent(slug)}`;
+            const slug = sanitizeSlug(rawSlug);
+            if (site === "missav") {
+              targetUrl = `https://missav.ws/ja/${encodeURIComponent(slug)}`;
+            } else if (site === "jable") {
+              targetUrl = `https://jable.tv/videos/${encodeURIComponent(slug)}/`;
+            } else if (site === "xvideos") {
+              targetUrl = `https://www.xvideos.com/video.${encodeURIComponent(slug)}/video`;
+            } else if (site === "twrank") {
+              targetUrl = `https://twrank.net/videos/${encodeURIComponent(slug)}`;
+            } else if (site === "pornhub") {
+              targetUrl = `https://jp.pornhub.com/view_video.php?viewkey=${encodeURIComponent(slug)}`;
+            } else {
+              targetUrl = `https://njavtv.com/ja/${encodeURIComponent(slug)}`;
+            }
           }
         } else {
           return makeJsonResponse(400, { ok: false, error: "slug \u307E\u305F\u306F url \u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044" });
         }
         const opts = readFetcherOptions(reqHeaders);
-        const propSolver = (((_ra = getScriptProps()) == null ? void 0 : _ra.getProperty("FLARESOLVERR_URL")) || "").trim();
-        const hasSolver = Boolean(((_sa = opts.flareSolverrUrl) == null ? void 0 : _sa.trim()) || propSolver);
-        const hasCookie = Boolean((_ta = opts.cookie) == null ? void 0 : _ta.trim());
-        const credSuffix = hasCookie ? `:c=${node_crypto_shim_default.createHash("sha256").update(`${(_ua = opts.cookie) != null ? _ua : ""}|${(_va = opts.userAgent) != null ? _va : ""}`).digest("hex").slice(0, 12)}` : "";
+        const propSolver = (((_ua = getScriptProps()) == null ? void 0 : _ua.getProperty("FLARESOLVERR_URL")) || "").trim();
+        const hasSolver = Boolean(((_va = opts.flareSolverrUrl) == null ? void 0 : _va.trim()) || propSolver);
+        const hasCookie = Boolean((_wa = opts.cookie) == null ? void 0 : _wa.trim());
+        const credSuffix = hasCookie ? `:c=${node_crypto_shim_default.createHash("sha256").update(`${(_xa = opts.cookie) != null ? _xa : ""}|${(_ya = opts.userAgent) != null ? _ya : ""}`).digest("hex").slice(0, 12)}` : "";
+        const isStripchatTarget = site === "stripchat" || targetUrl.includes("stripchat.");
         return respondWithSiteCache(
           query,
           {
             cacheKey: `video:site=${site}:url=${targetUrl}${credSuffix}`,
-            ttlMs: 15 * 60 * 1e3,
-            staleGraceMs: 4 * 60 * 60 * 1e3,
+            ttlMs: isStripchatTarget ? 3 * 60 * 1e3 : 15 * 60 * 1e3,
+            staleGraceMs: isStripchatTarget ? 15 * 60 * 1e3 : 4 * 60 * 60 * 1e3,
             defaultError: "\u52D5\u753B\u30DA\u30FC\u30B8\u306E\u89E3\u6790\u306B\u5931\u6557\u3057\u307E\u3057\u305F"
           },
           () => {
             var _a22, _b2, _c2, _d2, _e2, _f2, _g2;
+            if (isStripchatTarget) {
+              const detail2 = fetchStripchatDetail({
+                slug: rawSlug || void 0,
+                url: targetUrl,
+                ua: opts.userAgent
+              });
+              detail2.streams = detail2.streams.filter(
+                (s) => !s.url.startsWith("/api/cdn/stripchat-live/")
+              );
+              if (detail2.poster) {
+                const posterB64 = fetchImageAsBase64(detail2.poster, "https://stripchat.com/");
+                if (posterB64) detail2.poster = posterB64;
+              }
+              return {
+                ok: true,
+                skipCache: detail2.streams.length === 0,
+                payload: {
+                  ok: true,
+                  viaFlareSolverr: false,
+                  video: detail2
+                }
+              };
+            }
             const isMissavTarget = site === "missav" || targetUrl.includes("missav.");
             const isNjavTarget = site === "njavtv" || targetUrl.includes("njavtv.");
             const isJableTarget = site === "jable" || targetUrl.includes("jable.tv");
@@ -24565,8 +25159,8 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/hls-variants") {
       try {
-        const targetRaw = ((_wa = query.get("url")) != null ? _wa : "").trim();
-        const refRaw = ((_xa = query.get("ref")) != null ? _xa : "").trim();
+        const targetRaw = ((_za = query.get("url")) != null ? _za : "").trim();
+        const refRaw = ((_Aa = query.get("ref")) != null ? _Aa : "").trim();
         if (!targetRaw) {
           return makeJsonResponse(400, { ok: false, error: "URL\u304C\u6307\u5B9A\u3055\u308C\u3066\u3044\u307E\u305B\u3093" });
         }
@@ -24608,7 +25202,7 @@ var __StreamLensGas = (() => {
       }
     }
     if (method === "GET" && pathname === "/api/image-proxy") {
-      const targetUrl = ((_ya = query.get("url")) != null ? _ya : "").trim();
+      const targetUrl = ((_Ba = query.get("url")) != null ? _Ba : "").trim();
       if (!targetUrl) {
         return makeJsonResponse(400, { ok: false, error: "Missing url parameter" });
       }
@@ -24666,9 +25260,9 @@ var __StreamLensGas = (() => {
     if (method === "GET" && pathname === "/api/okazu/posts") {
       try {
         const result = gasListOkazuPosts({
-          q: (_za = query.get("q")) != null ? _za : "",
-          category: (_Aa = query.get("category")) != null ? _Aa : "",
-          sort: (_Ba = query.get("sort")) != null ? _Ba : "",
+          q: (_Ca = query.get("q")) != null ? _Ca : "",
+          category: (_Da = query.get("category")) != null ? _Da : "",
+          sort: (_Ea = query.get("sort")) != null ? _Ea : "",
           page: Number(query.get("page")) || 1,
           limit: Number(query.get("limit")) || 18
         });
@@ -24750,6 +25344,9 @@ var __StreamLensGas = (() => {
     if (h.includes("min-h.com")) return "https://min-h.com/";
     if (h.includes("phncdn") || h.includes("pornhub")) return "https://jp.pornhub.com/";
     if (h.includes("twimg") || h.includes("twrank")) return "https://twrank.net/";
+    if (h.includes("doppiocdn.") || h.includes("stripchat.") || h.includes("strpst.com")) {
+      return "https://stripchat.com/";
+    }
     if (h.includes("missav")) return "https://missav.ws/";
     if (h.includes("mangaraw") || h.includes("mangarw") || h.includes("mangabuzz")) {
       return "https://mangaraw.co.uk/";
@@ -24839,7 +25436,7 @@ var __StreamLensGas = (() => {
       const validatedRef = refRaw ? validateExternalUrl(refRaw).origin + "/" : void 0;
       const ua = String((_c = req == null ? void 0 : req.ua) != null ? _c : "").trim() || DEFAULT_USER_AGENT;
       const rangeVal = (req == null ? void 0 : req.range) && String(req.range).trim() ? String(req.range).trim() : "";
-      const isLikelyManifest = !rangeVal && targetRaw.toLowerCase().includes(".m3u8");
+      const isLikelyManifest = !rangeVal && targetRaw.toLowerCase().includes(".m3u8") && !isStripchatOrDoppioUrl(targetRaw);
       const manifestCacheKey = isLikelyManifest ? `${targetRaw}|${validatedRef != null ? validatedRef : ""}` : "";
       if (manifestCacheKey) {
         const cachedManifest = hlsManifestCache.get(manifestCacheKey);
