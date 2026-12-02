@@ -1,4 +1,8 @@
-import muxjs from 'mux.js';
+import {
+  createAudSafeTsTransmuxer,
+  ProgressiveMp4Assembler,
+  stripDisguisedTsHeader,
+} from './tsMp4Transmuxer';
 
 export interface Mp4DownloadProgress {
   phase: 'preparing' | 'downloading' | 'finalizing';
@@ -18,64 +22,13 @@ interface ParsedSegment {
   proxyUrl: string;
   duration: number;
   sequence: number;
+  byteRange?: { start: number; end: number };
   keyProxyUrl?: string;
   iv?: Uint8Array;
 }
 
-function patchInitSegmentDurationBrowser(
-  initRaw: Uint8Array,
-  totalDurationSec: number,
-): Uint8Array {
-  const copy = new Uint8Array(initRaw);
-  if (!Number.isFinite(totalDurationSec) || totalDurationSec <= 0) {
-    return copy;
-  }
-
-  const view = new DataView(copy.buffer, copy.byteOffset, copy.byteLength);
-  let movieTimescale = 90000;
-
-  const readType = (offset: number): string =>
-    String.fromCharCode(
-      copy[offset],
-      copy[offset + 1],
-      copy[offset + 2],
-      copy[offset + 3],
-    );
-
-  const patchBox = (start: number, end: number) => {
-    let off = start;
-    while (off + 8 <= end) {
-      const size = view.getUint32(off, false);
-      if (size < 8 || off + size > end) break;
-      const type = readType(off + 4);
-
-      if (type === 'moov' || type === 'trak' || type === 'mdia' || type === 'mvex') {
-        patchBox(off + 8, off + size);
-      } else if (type === 'mvhd' && size >= 28) {
-        if (copy[off + 8] === 0) {
-          movieTimescale = view.getUint32(off + 20, false) || 90000;
-          const dur = Math.min(0xfffffffe, Math.round(totalDurationSec * movieTimescale));
-          view.setUint32(off + 24, dur, false);
-        }
-      } else if (type === 'tkhd' && size >= 32) {
-        if (copy[off + 8] === 0) {
-          const dur = Math.min(0xfffffffe, Math.round(totalDurationSec * movieTimescale));
-          view.setUint32(off + 28, dur, false);
-        }
-      } else if (type === 'mdhd' && size >= 28) {
-        if (copy[off + 8] === 0) {
-          const mediaTimescale = view.getUint32(off + 20, false) || 90000;
-          const dur = Math.min(0xfffffffe, Math.round(totalDurationSec * mediaTimescale));
-          view.setUint32(off + 24, dur, false);
-        }
-      }
-
-      off += size;
-    }
-  };
-
-  patchBox(0, copy.length);
-  return copy;
+function toOwnedBuffer(u8: Uint8Array): Uint8Array<ArrayBuffer> {
+  return new Uint8Array(u8);
 }
 
 function parseHexIv(hexRaw: string): Uint8Array {
@@ -132,6 +85,8 @@ function parseRewrittenMediaPlaylist(manifestText: string): {
   let initMapProxyUrl: string | undefined;
   let currentKeyProxyUrl: string | undefined;
   let currentIv: Uint8Array | undefined;
+  let nextByteRangeOffset = 0;
+  let pendingByteRange: { start: number; end: number } | undefined;
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
@@ -164,6 +119,23 @@ function parseRewrittenMediaPlaylist(manifestText: string): {
       continue;
     }
 
+    if (line.startsWith('#EXT-X-BYTERANGE:')) {
+      const spec = line.slice('#EXT-X-BYTERANGE:'.length).trim();
+      const [lenStr, offStr] = spec.split('@');
+      const len = Number.parseInt(lenStr ?? '0', 10);
+      if (Number.isFinite(len) && len > 0) {
+        const start =
+          offStr !== undefined && offStr !== ''
+            ? Number.parseInt(offStr, 10)
+            : nextByteRangeOffset;
+        if (Number.isFinite(start) && start >= 0) {
+          pendingByteRange = { start, end: start + len - 1 };
+          nextByteRangeOffset = start + len;
+        }
+      }
+      continue;
+    }
+
     if (line.startsWith('#EXTINF:')) {
       const dur = Number.parseFloat(line.slice(8).split(',')[0] ?? '0');
       currentDuration = Number.isFinite(dur) ? dur : 0;
@@ -176,14 +148,27 @@ function parseRewrittenMediaPlaylist(manifestText: string): {
       proxyUrl: line,
       duration: currentDuration,
       sequence: mediaSequence + segments.length,
+      byteRange: pendingByteRange,
       keyProxyUrl: currentKeyProxyUrl,
       iv: currentIv,
     });
     totalDuration += currentDuration;
     currentDuration = 0;
+    pendingByteRange = undefined;
   }
 
   return { totalDuration, initMapProxyUrl, segments };
+}
+
+async function assertValidMp4Blob(blob: Blob): Promise<void> {
+  if (blob.size < 16) {
+    throw new Error('取得したMP4ファイルが空または破損しています');
+  }
+  const head = new Uint8Array(await blob.slice(0, 64).arrayBuffer());
+  const headAscii = String.fromCharCode(...head.subarray(0, 16)).toLowerCase();
+  if (headAscii.includes('<!doc') || headAscii.includes('<html') || headAscii.includes('#extm3u')) {
+    throw new Error('MP4ではなくHTMLまたはプレイリストが返されました');
+  }
 }
 
 export function sanitizeMp4Filename(raw: string): string {
@@ -192,6 +177,7 @@ export function sanitizeMp4Filename(raw: string): string {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 90)
+    .replace(/\.(html?|mp4|ts|m3u8)$/i, '')
     .replace(/\.(mp4|ts|m3u8)$/i, '');
   return `${cleaned || 'video'}.mp4`;
 }
@@ -215,6 +201,36 @@ export function triggerBlobDownload(blobUrl: string, filename: string): void {
   setTimeout(() => {
     a.remove();
   }, 5000);
+}
+
+export function canUseWebShareFiles(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  if (typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') {
+    return false;
+  }
+  try {
+    const probe = new File([new Uint8Array([0])], 'probe.mp4', { type: 'video/mp4' });
+    return navigator.canShare({ files: [probe] });
+  } catch {
+    return false;
+  }
+}
+
+export async function shareBlobViaWebShare(
+  blob: Blob,
+  filename: string,
+  mimeType = 'video/mp4',
+): Promise<'shared' | 'cancelled'> {
+  const file = new File([blob], filename, { type: blob.type || mimeType });
+  try {
+    await navigator.share({ files: [file], title: filename });
+    return 'shared';
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return 'cancelled';
+    }
+    throw err;
+  }
 }
 
 export async function downloadHlsAsMp4(options: {
@@ -251,6 +267,7 @@ export async function downloadHlsAsMp4(options: {
       if (!firstRes.ok) throw new Error(`MP4取得エラー (HTTP ${firstRes.status})`);
 
       const firstBlob = await firstRes.blob();
+      await assertValidMp4Blob(firstBlob);
       const rangeHeader = firstRes.headers.get('content-range') || '';
       const totalMatch = rangeHeader.match(/\/(\d+)\s*$/);
       const totalSize = totalMatch ? Number.parseInt(totalMatch[1], 10) : 0;
@@ -318,6 +335,7 @@ export async function downloadHlsAsMp4(options: {
     });
     if (!res.ok) throw new Error(`MP4取得エラー (HTTP ${res.status})`);
     const blob = await res.blob();
+    await assertValidMp4Blob(blob);
     const elapsedSec = Math.max(0.05, (performance.now() - startTime) / 1000);
     options.onProgress({
       phase: 'finalizing',
@@ -386,11 +404,15 @@ export async function downloadHlsAsMp4(options: {
         throw new DOMException('Aborted', 'AbortError');
       }
       try {
-        const res = await fetcher(seg.proxyUrl, { signal: options.signal });
+        const init: RequestInit = { signal: options.signal };
+        if (seg.byteRange) {
+          init.headers = { Range: `bytes=${seg.byteRange.start}-${seg.byteRange.end}` };
+        }
+        const res = await fetcher(seg.proxyUrl, init);
         if (!res.ok) {
           throw new Error(`セグメント取得失敗 (${seg.sequence + 1}): HTTP ${res.status}`);
         }
-        const raw = await res.arrayBuffer();
+        const raw = new Uint8Array(await res.arrayBuffer());
         if (seg.keyProxyUrl) {
           const key = await getAesKey(seg.keyProxyUrl);
           const iv = seg.iv ?? sequenceToIv(seg.sequence);
@@ -400,9 +422,9 @@ export async function downloadHlsAsMp4(options: {
             key,
             raw,
           );
-          return new Uint8Array(decrypted);
+          return stripDisguisedTsHeader(new Uint8Array(decrypted)).bytes;
         }
-        return new Uint8Array(raw);
+        return stripDisguisedTsHeader(raw).bytes;
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') {
           throw err;
@@ -415,57 +437,48 @@ export async function downloadHlsAsMp4(options: {
       : new Error(`セグメント取得失敗 (${seg.sequence + 1})`);
   };
 
-  // Incrementally compact raw Uint8Array chunks into 8 MB Blobs so JS heap
-  // never accumulates hundreds of MBs and never spikes 2x at final Blob assembly.
+  // Incrementally compact raw mdat payload chunks into 8 MB Blobs so JS heap
+  // stays small while assembling a clean standard progressive MP4 (ftyp + moov + mdat).
   const COMPACT_THRESHOLD_BYTES = 8 * 1024 * 1024;
-  const compactedBlobs: Blob[] = [];
+  const compactedMdatBlobs: Blob[] = [];
   const pendingRawChunks: Uint8Array<ArrayBuffer>[] = [];
   let pendingRawBytes = 0;
-  let totalBytes = 0;
 
   const flushRawToBlob = () => {
     if (pendingRawChunks.length === 0) return;
-    compactedBlobs.push(new Blob(pendingRawChunks, { type: 'video/mp4' }));
+    compactedMdatBlobs.push(new Blob(pendingRawChunks));
     pendingRawChunks.length = 0;
     pendingRawBytes = 0;
   };
 
-  const appendOutputChunk = (chunk: Uint8Array) => {
-    if (chunk.byteLength === 0) return;
-    const owned = new Uint8Array(chunk);
+  const assembler = new ProgressiveMp4Assembler((payloadChunk) => {
+    if (payloadChunk.byteLength === 0) return;
+    const owned = toOwnedBuffer(payloadChunk);
     pendingRawChunks.push(owned);
     pendingRawBytes += owned.byteLength;
-    totalBytes += owned.byteLength;
     if (pendingRawBytes >= COMPACT_THRESHOLD_BYTES) {
       flushRawToBlob();
     }
-  };
+  });
 
   if (parsed.initMapProxyUrl) {
     const mapRes = await fetcher(parsed.initMapProxyUrl, { signal: options.signal });
     if (!mapRes.ok) throw new Error('初期化セグメント取得失敗');
     const mapBytes = new Uint8Array(await mapRes.arrayBuffer());
-    const patched = patchInitSegmentDurationBrowser(mapBytes, parsed.totalDuration);
-    appendOutputChunk(patched);
+    assembler.feedInitSegment(mapBytes);
   }
 
   const transmuxer = parsed.initMapProxyUrl
     ? null
-    : new muxjs.mp4.Transmuxer({ keepOriginalTimestamps: false });
+    : createAudSafeTsTransmuxer({ keepOriginalTimestamps: false });
 
   if (transmuxer) {
-    let wroteInit = false;
     transmuxer.on('data', (segment) => {
-      if (!wroteInit && segment.initSegment) {
-        const patched = patchInitSegmentDurationBrowser(
-          segment.initSegment,
-          parsed.totalDuration,
-        );
-        appendOutputChunk(patched);
-        wroteInit = true;
+      if (segment.initSegment) {
+        assembler.feedInitSegment(segment.initSegment);
       }
       if (segment.data.length > 0) {
-        appendOutputChunk(segment.data);
+        assembler.feedFragment(segment.data);
       }
     });
   }
@@ -503,7 +516,7 @@ export async function downloadHlsAsMp4(options: {
         transmuxer.push(buf);
         transmuxer.flush();
       } else {
-        appendOutputChunk(buf);
+        assembler.feedFragment(buf);
       }
     }
     if (advanced) {
@@ -521,7 +534,7 @@ export async function downloadHlsAsMp4(options: {
       phase: 'downloading',
       completedSegments: completedCount,
       totalSegments: parsed.segments.length,
-      downloadedBytes: Math.max(totalBytes, fetchedBytes),
+      downloadedBytes: Math.max(assembler.totalMdatPayloadBytes, fetchedBytes),
       bytesPerSec,
     });
   };
@@ -563,18 +576,32 @@ export async function downloadHlsAsMp4(options: {
     }
   }
 
-  const finalElapsedSec = Math.max(0.1, (performance.now() - startTime) / 1000);
   options.onProgress({
     phase: 'finalizing',
     completedSegments: parsed.segments.length,
     totalSegments: parsed.segments.length,
-    downloadedBytes: totalBytes || fetchedBytes,
-    bytesPerSec: Math.round(fetchedBytes / finalElapsedSec),
+    downloadedBytes: Math.max(assembler.totalMdatPayloadBytes, fetchedBytes),
+    bytesPerSec: Math.round(
+      fetchedBytes / Math.max(0.1, (performance.now() - startTime) / 1000),
+    ),
   });
 
+  if (assembler.totalMdatPayloadBytes === 0) {
+    throw new Error('有効な映像・音声データが見つかりませんでした');
+  }
+
   flushRawToBlob();
-  const blob = new Blob(compactedBlobs, { type: 'video/mp4' });
-  compactedBlobs.length = 0;
+  const { ftyp, moov, mdatHeader } = assembler.finalize();
+  const blob = new Blob(
+    [
+      toOwnedBuffer(ftyp),
+      toOwnedBuffer(moov),
+      toOwnedBuffer(mdatHeader),
+      ...compactedMdatBlobs,
+    ],
+    { type: 'video/mp4' },
+  );
+  compactedMdatBlobs.length = 0;
 
   return { blob, filename: safeName, sizeBytes: blob.size };
 }

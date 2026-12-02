@@ -28,7 +28,7 @@ async function startServer() {
           if (normalized.includes('/assets/')) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
             res.setHeader('CDN-Cache-Control', 'public, max-age=31536000');
-          } else if (normalized.endsWith('/index.html')) {
+          } else if (normalized.endsWith('/index.html') || normalized.endsWith('/sw-download.js')) {
             res.setHeader('Cache-Control', 'no-cache');
           } else {
             res.setHeader('Cache-Control', 'public, max-age=3600');

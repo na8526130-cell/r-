@@ -10,6 +10,7 @@ import type {
 import { unpackDeanEdwards } from './extractor.ts';
 import { DEFAULT_USER_AGENT } from './fetcher.ts';
 import { isSafeHttpUrl } from './security.ts';
+import { stripDisguisedTsHeader } from '../utils/tsSync.ts';
 
 const RECOMBEE_HOST = 'client-rapi-missav.recombee.com';
 const RECOMBEE_DB = 'missav-default';
@@ -1053,31 +1054,18 @@ export async function resolveStreamsVia123av(
 }
 
 /**
- * Some HLS hosts (e.g. earnvidjavgg) prepend a fake 1x1 PNG header (67-70 bytes)
+ * Some HLS hosts prepend a fake image header (PNG, JPEG, GIF, WebP, etc.)
  * right before raw MPEG-TS packets (0x47 sync byte every 188 bytes).
  * Strip that fake header so hls.js, Safari, and MP4 transmuxers read valid MPEG-TS.
  */
 export function stripDisguisedPngHeader(buffer: Buffer): { buffer: Buffer; stripped: boolean } {
-  if (
-    buffer.length < 400 ||
-    buffer[0] !== 0x89 ||
-    buffer[1] !== 0x50 ||
-    buffer[2] !== 0x4e ||
-    buffer[3] !== 0x47
-  ) {
+  const res = stripDisguisedTsHeader(buffer);
+  if (!res.stripped) {
     return { buffer, stripped: false };
   }
-
-  const scanLimit = Math.min(buffer.length - 377, 2048);
-  for (let i = 8; i <= scanLimit; i++) {
-    if (
-      buffer[i] === 0x47 &&
-      buffer[i + 188] === 0x47 &&
-      buffer[i + 376] === 0x47
-    ) {
-      return { buffer: buffer.subarray(i), stripped: true };
-    }
-  }
-
-  return { buffer, stripped: false };
+  const offset = res.bytes.byteOffset - buffer.byteOffset;
+  return {
+    buffer: buffer.subarray(offset, offset + res.bytes.byteLength),
+    stripped: true,
+  };
 }

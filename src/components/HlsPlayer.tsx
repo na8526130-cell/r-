@@ -10,6 +10,7 @@ import {
   Maximize2,
   Play,
   RefreshCw,
+  Share2,
   ShieldCheck,
   X,
 } from 'lucide-react';
@@ -49,9 +50,12 @@ interface HlsPlayerProps {
   queue: DownloadQueueItem[];
   readyFileForCurrent?: ReadyFileEntry | null;
   savingStateForCurrent?: SaveFileState | null;
+  canShareFiles?: boolean;
   onEnqueueDownload: (input: EnqueueDownloadInput) => void;
   onCancelDownload: (id: string) => void;
   onSaveReadyFile: (readyFile: ReadyFileEntry) => void;
+  onDirectSaveReadyFile: (readyFile: ReadyFileEntry) => void;
+  onShareReadyFile?: (readyFile: ReadyFileEntry) => void;
   onOpenDownloadsTab: () => void;
 }
 
@@ -117,9 +121,12 @@ export function HlsPlayer({
   queue,
   readyFileForCurrent,
   savingStateForCurrent,
+  canShareFiles = false,
   onEnqueueDownload,
   onCancelDownload,
   onSaveReadyFile,
+  onDirectSaveReadyFile,
+  onShareReadyFile,
   onOpenDownloadsTab,
 }: HlsPlayerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -728,7 +735,7 @@ export function HlsPlayer({
               />
             </div>
             <p className="text-[11px] text-zinc-400">
-              別タブで検索やサイト閲覧、他の動画の再生をしてもバックグラウンドでダウンロードを継続します。
+              他の画面で検索やサイト閲覧、別の動画の再生をしてもバックグラウンドでダウンロードを継続します。
             </p>
           </div>
         )}
@@ -781,21 +788,33 @@ export function HlsPlayer({
                   </button>
                 )}
 
-                <a
-                  href={readyFileForCurrent.fileUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-950/40 px-2.5 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-900/40 transition-colors whitespace-nowrap shrink-0"
+                <button
+                  type="button"
+                  disabled={savingStateForCurrent?.status === 'saving'}
+                  onClick={() => onDirectSaveReadyFile(readyFileForCurrent)}
+                  className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-950/40 px-2.5 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-900/40 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
-                  <ExternalLink className="w-3 h-3" />
-                  別タブ保存
-                </a>
+                  <Download className="w-3 h-3" />
+                  直接保存
+                </button>
+
+                {canShareFiles && onShareReadyFile && (
+                  <button
+                    type="button"
+                    disabled={savingStateForCurrent?.status === 'saving'}
+                    onClick={() => onShareReadyFile(readyFileForCurrent)}
+                    className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-950/40 px-2.5 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-900/40 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <Share2 className="w-3 h-3" />
+                    共有保存
+                  </button>
+                )}
               </div>
             </div>
 
             {savingStateForCurrent?.status === 'ready' && (
               <p className="text-[11px] text-emerald-300/90">
-                自動保存が始まらない場合は「{readyFileForCurrent.filename} を保存（再実行）」または「別タブ保存」を押してください。
+                自動保存が始まらない場合は「{readyFileForCurrent.filename} を保存（再実行）」または「直接保存」を押してください。
               </p>
             )}
             {savingStateForCurrent?.status === 'error' && savingStateForCurrent.error && (

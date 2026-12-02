@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DownloadHistoryItem, DownloadQueueItem, SourceSite } from '../types';
 import {
   buildApiUrl,
@@ -8,15 +8,32 @@ import {
 } from '../utils/apiBase';
 import { apiFetch, gasFetchHlsProxy, isGasRuntime } from '../utils/gasTransport';
 import {
+  canUseWebShareFiles,
   downloadHlsAsMp4,
   isAppleMobileBrowser,
   sanitizeMp4Filename,
+  shareBlobViaWebShare,
   triggerBlobDownload,
 } from '../utils/mp4Downloader';
+import {
+  ensureDownloadServiceWorker,
+  streamChunksViaServiceWorker,
+} from '../utils/swStreamDownloader';
 
 const HISTORY_STORAGE_KEY = 'streamlens_download_history_v1';
 const MAX_HISTORY_ITEMS = 80;
 const SAVE_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MB chunks stay well under proxy/Cloud Run limits
+const MP4_BOX_TYPES = new Set([
+  'ftyp',
+  'moov',
+  'styp',
+  'mdat',
+  'free',
+  'skip',
+  'wide',
+  'pdin',
+  'sidx',
+]);
 
 export interface EnqueueDownloadInput {
   title: string;
@@ -33,6 +50,7 @@ export interface EnqueueDownloadInput {
 export interface ReadyFileEntry {
   id: string;
   fileUrl: string;
+  fallbackFileUrl?: string;
   filename: string;
   sizeBytes: number;
 }
@@ -110,17 +128,63 @@ function isActiveJobStatus(status: DownloadQueueItem['status']): boolean {
   );
 }
 
-function triggerHttpFileDownload(fileUrl: string, filename: string): void {
-  const a = document.createElement('a');
-  a.href = fileUrl;
-  a.download = filename;
-  a.rel = 'noopener';
-  a.style.display = 'none';
-  document.body.appendChild(a);
-  a.click();
-  setTimeout(() => {
-    a.remove();
-  }, 5000);
+function isHtmlOrJsonContentType(ct: string | null): boolean {
+  if (!ct) return false;
+  const lower = ct.toLowerCase();
+  return (
+    lower.includes('text/html') ||
+    lower.includes('application/xhtml+xml') ||
+    lower.includes('application/json')
+  );
+}
+
+async function validateMp4Chunk(
+  blob: Blob,
+  contentType: string | null,
+  isFirstChunk: boolean,
+): Promise<void> {
+  if (isHtmlOrJsonContentType(contentType)) {
+    throw new Error('動画データではなくHTMLまたはエラー応答が返されました');
+  }
+  if (!isFirstChunk) return;
+  if (blob.size < 12) {
+    throw new Error('MP4ファイルが空または不完全です');
+  }
+  const head = new Uint8Array(await blob.slice(0, 64).arrayBuffer());
+  const headText = String.fromCharCode(...head.subarray(0, 32))
+    .trimStart()
+    .toLowerCase();
+  if (
+    headText.startsWith('<') ||
+    headText.startsWith('{') ||
+    headText.includes('<!doc') ||
+    headText.includes('<html') ||
+    headText.includes('<head') ||
+    headText.includes('<script') ||
+    headText.includes('#extm3u')
+  ) {
+    throw new Error('動画データではなくHTMLページが返されました');
+  }
+  const boxType = String.fromCharCode(head[4] ?? 0, head[5] ?? 0, head[6] ?? 0, head[7] ?? 0);
+  if (!MP4_BOX_TYPES.has(boxType)) {
+    throw new Error(`有効なMP4ヘッダーが検出されませんでした (${boxType})`);
+  }
+}
+
+function getRequestHeadersForUrl(
+  url: string,
+  authHeaders: Record<string, string>,
+): Record<string, string> | undefined {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const parsed = new URL(url, window.location.origin);
+    if (parsed.origin === window.location.origin) {
+      return authHeaders;
+    }
+  } catch {
+    // No custom headers on cross-origin CDN requests
+  }
+  return undefined;
 }
 
 export function useDownloadManager(
@@ -152,6 +216,8 @@ export function useDownloadManager(
   const blobUrlsRef = useRef<Record<string, string>>({});
   const gasAbortControllersRef = useRef<Record<string, AbortController>>({});
   const gasProcessingIdRef = useRef<string | null>(null);
+  const autoSaveFnRef = useRef<((rf: ReadyFileEntry) => Promise<void>) | null>(null);
+  const pickerBlockedRef = useRef(false);
 
   useEffect(() => {
     const urlsMap = blobUrlsRef.current;
@@ -165,6 +231,11 @@ export function useDownloadManager(
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (!enabled || isGasRuntime(apiBaseUrl)) return;
+    void ensureDownloadServiceWorker();
+  }, [enabled, apiBaseUrl]);
 
   const syncServerJobs = useCallback(async () => {
     if (!enabledRef.current) return;
@@ -214,11 +285,17 @@ export function useDownloadManager(
               cdnBaseUrl: cdnBaseRef.current,
             })
           : undefined;
+        const directApiFileUrl = job.fileUrl ? buildApiUrl(job.fileUrl, base) : undefined;
+        const safeFilename = sanitizeMp4Filename(job.filename);
         if (job.status === 'completed' && job.fileReady && resolvedFileUrl) {
           nextReadyFiles[job.id] = {
             id: job.id,
             fileUrl: resolvedFileUrl,
-            filename: job.filename,
+            fallbackFileUrl:
+              directApiFileUrl && directApiFileUrl !== resolvedFileUrl
+                ? directApiFileUrl
+                : undefined,
+            filename: safeFilename,
             sizeBytes: job.sizeBytes ?? job.downloadedBytes,
           };
         }
@@ -241,7 +318,7 @@ export function useDownloadManager(
             pageUrl: job.pageUrl,
             m3u8Url: job.m3u8Url,
             qualityLabel: job.qualityLabel,
-            filename: job.filename,
+            filename: safeFilename,
             sizeBytes: job.sizeBytes ?? job.downloadedBytes,
             status: finishedStatus,
             error: job.error,
@@ -249,15 +326,16 @@ export function useDownloadManager(
             completedAt: job.completedAt ?? Date.now(),
           });
 
-          if (job.status === 'completed' && job.fileReady && resolvedFileUrl) {
+          if (job.status === 'completed' && job.fileReady && nextReadyFiles[job.id]) {
             newestCompletedId = job.id;
-            if (!isAppleMobileBrowser() && !autoTriggeredIdsRef.current.has(job.id)) {
+            const readyEntry = nextReadyFiles[job.id];
+            if (
+              !isAppleMobileBrowser() &&
+              !autoTriggeredIdsRef.current.has(job.id) &&
+              readyEntry.sizeBytes <= 1024 * 1024 * 1024
+            ) {
               autoTriggeredIdsRef.current.add(job.id);
-              try {
-                triggerHttpFileDownload(resolvedFileUrl, job.filename);
-              } catch {
-                // Manual save buttons remain available
-              }
+              void autoSaveFnRef.current?.(readyEntry);
             }
           }
         }
@@ -663,17 +741,259 @@ export function useDownloadManager(
     setLatestReadyId(null);
   }, []);
 
-  const saveReadyFile = useCallback(
-    async (readyFile: ReadyFileEntry) => {
+  const canShareFiles = useMemo(() => canUseWebShareFiles(), []);
+
+  const downloadVerifiedFileChunks = useCallback(
+    async (
+      readyFile: ReadyFileEntry,
+      options: {
+        filename: string;
+        maxBlobBytes: number;
+        swThresholdBytes?: number;
+        writable?: {
+          write: (data: Blob) => Promise<void>;
+          close: () => Promise<void>;
+          abort: () => Promise<void>;
+        } | null;
+      },
+    ): Promise<{
+      blob?: Blob;
+      expired?: boolean;
+      streamedViaSw?: boolean;
+      cancelled?: boolean;
+    }> => {
       const id = readyFile.id;
+      const writable = options.writable ?? null;
+
+      const candidates = [
+        readyFile.fileUrl,
+        ...(readyFile.fallbackFileUrl && readyFile.fallbackFileUrl !== readyFile.fileUrl
+          ? [readyFile.fallbackFileUrl]
+          : []),
+      ];
+      const authHeaders = buildHeadersRef.current();
+
+      let selectedUrl = '';
+      let firstRes: Response | null = null;
+      let firstBlob: Blob | null = null;
+      let lastError: Error | null = null;
+      let saw404 = false;
+
+      for (const candidateUrl of candidates) {
+        try {
+          const baseHeaders = getRequestHeadersForUrl(candidateUrl, authHeaders);
+          const res = await fetch(candidateUrl, {
+            headers: {
+              ...(baseHeaders || {}),
+              Range: `bytes=0-${SAVE_CHUNK_BYTES - 1}`,
+            },
+          });
+          if (res.status === 404 || res.status === 410) {
+            saw404 = true;
+            lastError = new Error(
+              '保存ファイルが期限切れまたは削除されています。「再キュー」から再取得してください。',
+            );
+            continue;
+          }
+          if (!res.ok) {
+            lastError = new Error(`データ取得エラー (HTTP ${res.status})`);
+            continue;
+          }
+          const blob = await res.blob();
+          await validateMp4Chunk(blob, res.headers.get('content-type'), true);
+          selectedUrl = candidateUrl;
+          firstRes = res;
+          firstBlob = blob;
+          break;
+        } catch (err) {
+          lastError =
+            err instanceof Error ? err : new Error('動画データの検証に失敗しました');
+        }
+      }
+
+      if (!selectedUrl || !firstRes || !firstBlob) {
+        if (saw404 && lastError) {
+          return { expired: true };
+        }
+        throw lastError ?? new Error('動画データを取得できませんでした');
+      }
+
+      const contentRange = firstRes.headers.get('content-range') || '';
+      const rangeTotalMatch = contentRange.match(/\/(\d+)\s*$/);
+      const headerLen = Number.parseInt(firstRes.headers.get('content-length') ?? '0', 10);
+      const totalSize = rangeTotalMatch
+        ? Number.parseInt(rangeTotalMatch[1], 10)
+        : firstRes.status === 200 && Number.isFinite(headerLen) && headerLen > 0
+          ? headerLen
+          : Math.max(readyFile.sizeBytes, firstBlob.size);
+
+      const selectedHeaders = getRequestHeadersForUrl(selectedUrl, authHeaders);
+
+      const fetchRangeChunk = async (start: number, end: number): Promise<Blob> => {
+        const chunkRes = await fetch(selectedUrl, {
+          headers: {
+            ...(selectedHeaders || {}),
+            Range: `bytes=${start}-${end}`,
+          },
+        });
+        if (!chunkRes.ok) {
+          throw new Error(`データ取得エラー (HTTP ${chunkRes.status})`);
+        }
+        const chunkBlob = await chunkRes.blob();
+        await validateMp4Chunk(chunkBlob, chunkRes.headers.get('content-type'), false);
+        if (chunkBlob.size === 0) {
+          throw new Error('空のデータチャンクを受信しました');
+        }
+        return chunkBlob;
+      };
+
+      const appleMobile = isAppleMobileBrowser();
+      const swThreshold = options.swThresholdBytes ?? Number.POSITIVE_INFINITY;
+      const shouldTrySw =
+        !writable &&
+        ((!appleMobile && totalSize > swThreshold) || totalSize > options.maxBlobBytes);
+
+      if (shouldTrySw) {
+        const sw = await ensureDownloadServiceWorker();
+        if (sw) {
+          const swRes = await streamChunksViaServiceWorker({
+            sw,
+            filename: options.filename,
+            totalSize,
+            firstBlob,
+            firstStatus: firstRes.status,
+            chunkBytes: SAVE_CHUNK_BYTES,
+            fetchChunk: fetchRangeChunk,
+            useAnchorTrigger: appleMobile,
+            onProgress: (loaded) => {
+              const pct = Math.min(99, Math.round((loaded / totalSize) * 100));
+              setSavingStates((prev) => ({
+                ...prev,
+                [id]: { status: 'saving', progress: pct },
+              }));
+            },
+          });
+          if (swRes.status === 'completed') {
+            return { streamedViaSw: true };
+          }
+          if (swRes.status === 'cancelled') {
+            return { cancelled: true };
+          }
+        }
+      }
+
+      if (!writable && totalSize > options.maxBlobBytes) {
+        const mb = Math.round(totalSize / (1024 * 1024));
+        throw new Error(
+          `ファイルサイズが大きいため（${mb} MB）、この画面内では保存上限を超えています。別タブ・通常ブラウザウィンドウで開いてお試しください。`,
+        );
+      }
+
+      const chunks: Blob[] = [];
+      let offset = 0;
+
+      if (writable) {
+        await writable.write(firstBlob);
+      } else {
+        chunks.push(firstBlob);
+      }
+      offset += firstBlob.size;
+
+      if (firstRes.status === 206 && offset < totalSize) {
+        setSavingStates((prev) => ({
+          ...prev,
+          [id]: {
+            status: 'saving',
+            progress: Math.min(99, Math.round((offset / totalSize) * 100)),
+          },
+        }));
+
+        while (offset < totalSize) {
+          const end = Math.min(offset + SAVE_CHUNK_BYTES - 1, totalSize - 1);
+          const chunkBlob = await fetchRangeChunk(offset, end);
+
+          if (writable) {
+            await writable.write(chunkBlob);
+          } else {
+            chunks.push(chunkBlob);
+          }
+
+          offset += chunkBlob.size;
+          const pct = Math.min(99, Math.round((offset / totalSize) * 100));
+          setSavingStates((prev) => ({
+            ...prev,
+            [id]: { status: 'saving', progress: pct },
+          }));
+        }
+      }
+
+      if (writable) {
+        await writable.close();
+        return {};
+      }
+
+      const fullBlob = new Blob(chunks, { type: 'video/mp4' });
+      chunks.length = 0;
+      return { blob: fullBlob };
+    },
+    [],
+  );
+
+  const saveReadyFile = useCallback(
+    async (readyFile: ReadyFileEntry, skipPicker = false) => {
+      const id = readyFile.id;
+      const safeFilename = sanitizeMp4Filename(readyFile.filename);
       const existingBlob = blobUrlsRef.current[id];
       if (existingBlob) {
-        triggerBlobDownload(existingBlob, readyFile.filename);
+        setSavingStates((prev) => ({
+          ...prev,
+          [id]: { status: 'ready', progress: 100, blobUrl: existingBlob },
+        }));
+        triggerBlobDownload(existingBlob, safeFilename);
         return;
       }
       if (readyFile.fileUrl.startsWith('blob:')) {
-        triggerBlobDownload(readyFile.fileUrl, readyFile.filename);
+        setSavingStates((prev) => ({
+          ...prev,
+          [id]: { status: 'ready', progress: 100, blobUrl: readyFile.fileUrl },
+        }));
+        triggerBlobDownload(readyFile.fileUrl, safeFilename);
         return;
+      }
+
+      type PickerFn = (opts?: unknown) => Promise<{
+        createWritable: () => Promise<{
+          write: (data: Blob) => Promise<void>;
+          close: () => Promise<void>;
+          abort: () => Promise<void>;
+        }>;
+      }>;
+      const showPicker =
+        !skipPicker && !pickerBlockedRef.current
+          ? (window as unknown as { showSaveFilePicker?: PickerFn }).showSaveFilePicker
+          : undefined;
+      let writable: Awaited<ReturnType<Awaited<ReturnType<PickerFn>>['createWritable']>> | null =
+        null;
+
+      if (typeof showPicker === 'function') {
+        try {
+          const handle = await showPicker({
+            suggestedName: safeFilename,
+            types: [{ description: 'MP4 Video', accept: { 'video/mp4': ['.mp4'] } }],
+          });
+          writable = await handle.createWritable();
+        } catch (pickerErr) {
+          if (pickerErr instanceof DOMException && pickerErr.name === 'AbortError') {
+            return;
+          }
+          if (
+            pickerErr instanceof DOMException &&
+            (pickerErr.name === 'SecurityError' || pickerErr.name === 'NotAllowedError')
+          ) {
+            pickerBlockedRef.current = true;
+          }
+          writable = null;
+        }
       }
 
       setSavingStates((prev) => {
@@ -681,9 +1001,22 @@ export function useDownloadManager(
         return { ...prev, [id]: { status: 'saving', progress: 0 } };
       });
 
+      const maxBlobBytes = isAppleMobileBrowser()
+        ? 1500 * 1024 * 1024
+        : 3500 * 1024 * 1024;
+
       try {
-        const headRes = await fetch(readyFile.fileUrl, { method: 'HEAD' });
-        if (!headRes.ok) {
+        const result = await downloadVerifiedFileChunks(readyFile, {
+          filename: safeFilename,
+          maxBlobBytes,
+          swThresholdBytes: 1024 * 1024 * 1024,
+          writable,
+        });
+
+        if (result.expired) {
+          if (writable) {
+            await writable.abort().catch(() => {});
+          }
           setReadyFiles((prev) => {
             if (!prev[id]) return prev;
             const copy = { ...prev };
@@ -702,106 +1035,29 @@ export function useDownloadManager(
           return;
         }
 
-        const headerLen = Number.parseInt(headRes.headers.get('content-length') ?? '0', 10);
-        const totalSize = Number.isFinite(headerLen) && headerLen > 0 ? headerLen : readyFile.sizeBytes;
-        if (!totalSize || totalSize <= 0) {
-          throw new Error('ファイルサイズを取得できませんでした');
+        if (result.cancelled) {
+          setSavingStates((prev) => {
+            if (!prev[id]) return prev;
+            const copy = { ...prev };
+            delete copy[id];
+            return copy;
+          });
+          return;
         }
 
-        type PickerFn = (opts?: unknown) => Promise<{
-          createWritable: () => Promise<{
-            write: (data: Blob) => Promise<void>;
-            close: () => Promise<void>;
-            abort: () => Promise<void>;
-          }>;
-        }>;
-        const showPicker = (window as unknown as { showSaveFilePicker?: PickerFn }).showSaveFilePicker;
-        let writable: Awaited<ReturnType<Awaited<ReturnType<PickerFn>>['createWritable']>> | null = null;
-
-        if (typeof showPicker === 'function' && window.self === window.top) {
-          try {
-            const handle = await showPicker({
-              suggestedName: readyFile.filename,
-              types: [{ description: 'MP4 Video', accept: { 'video/mp4': ['.mp4'] } }],
-            });
-            writable = await handle.createWritable();
-          } catch (pickerErr) {
-            if (pickerErr instanceof DOMException && pickerErr.name === 'AbortError') {
-              setSavingStates((prev) => {
-                const copy = { ...prev };
-                delete copy[id];
-                return copy;
-              });
-              return;
-            }
-            writable = null;
-          }
-        }
-
-        const maxBlobBytes = isAppleMobileBrowser()
-          ? 550 * 1024 * 1024
-          : 1500 * 1024 * 1024;
-        if (!writable && totalSize > maxBlobBytes) {
+        if (writable || result.streamedViaSw) {
           setSavingStates((prev) => ({
             ...prev,
-            [id]: {
-              status: 'error',
-              progress: 0,
-              error: 'ファイルサイズが大きいため、右側の「別タブ保存」から直接保存してください。',
-            },
+            [id]: { status: 'done', progress: 100 },
           }));
           return;
         }
 
-        const chunks: Blob[] = [];
-        let offset = 0;
-
-        try {
-          while (offset < totalSize) {
-            const end = Math.min(offset + SAVE_CHUNK_BYTES - 1, totalSize - 1);
-            const chunkRes = await fetch(readyFile.fileUrl, {
-              headers: { Range: `bytes=${offset}-${end}` },
-            });
-            if (!chunkRes.ok) {
-              throw new Error(`データ取得エラー (HTTP ${chunkRes.status})`);
-            }
-            const chunkBlob = await chunkRes.blob();
-            if (chunkBlob.size === 0) {
-              throw new Error('空のデータチャンクを受信しました');
-            }
-
-            if (writable) {
-              await writable.write(chunkBlob);
-            } else {
-              chunks.push(chunkBlob);
-            }
-
-            offset += chunkBlob.size;
-            const pct = Math.min(99, Math.round((offset / totalSize) * 100));
-            setSavingStates((prev) => ({
-              ...prev,
-              [id]: { status: 'saving', progress: pct },
-            }));
-          }
-
-          if (writable) {
-            await writable.close();
-            setSavingStates((prev) => ({
-              ...prev,
-              [id]: { status: 'done', progress: 100 },
-            }));
-            return;
-          }
-        } catch (streamErr) {
-          if (writable) {
-            await writable.abort().catch(() => {});
-          }
-          throw streamErr;
+        if (!result.blob) {
+          throw new Error('MP4ファイルの生成に失敗しました');
         }
 
-        const fullBlob = new Blob(chunks, { type: 'video/mp4' });
-        chunks.length = 0;
-        const blobUrl = URL.createObjectURL(fullBlob);
+        const blobUrl = URL.createObjectURL(result.blob);
         blobUrlsRef.current[id] = blobUrl;
 
         setSavingStates((prev) => ({
@@ -809,8 +1065,11 @@ export function useDownloadManager(
           [id]: { status: 'ready', progress: 100, blobUrl },
         }));
 
-        triggerBlobDownload(blobUrl, readyFile.filename);
+        triggerBlobDownload(blobUrl, safeFilename);
       } catch (err) {
+        if (writable) {
+          await writable.abort().catch(() => {});
+        }
         setSavingStates((prev) => ({
           ...prev,
           [id]: {
@@ -821,7 +1080,104 @@ export function useDownloadManager(
         }));
       }
     },
-    [syncServerJobs],
+    [downloadVerifiedFileChunks, syncServerJobs],
+  );
+
+  useEffect(() => {
+    autoSaveFnRef.current = async (rf: ReadyFileEntry) => {
+      await saveReadyFile(rf, true);
+    };
+  }, [saveReadyFile]);
+
+  const directSaveReadyFile = useCallback(
+    (readyFile: ReadyFileEntry) => {
+      const id = readyFile.id;
+      const safeFilename = sanitizeMp4Filename(readyFile.filename);
+      const existingBlob = blobUrlsRef.current[id];
+      if (existingBlob) {
+        setSavingStates((prev) => ({
+          ...prev,
+          [id]: { status: 'ready', progress: 100, blobUrl: existingBlob },
+        }));
+        triggerBlobDownload(existingBlob, safeFilename);
+        return;
+      }
+      if (readyFile.fileUrl.startsWith('blob:')) {
+        setSavingStates((prev) => ({
+          ...prev,
+          [id]: { status: 'ready', progress: 100, blobUrl: readyFile.fileUrl },
+        }));
+        triggerBlobDownload(readyFile.fileUrl, safeFilename);
+        return;
+      }
+      // Always fetch verified MP4 chunks -> Blob -> blob: URL (never raw HTTP /api/... downloads)
+      void saveReadyFile(readyFile, true);
+    },
+    [saveReadyFile],
+  );
+
+  const shareReadyFile = useCallback(
+    async (readyFile: ReadyFileEntry) => {
+      const id = readyFile.id;
+      const safeFilename = sanitizeMp4Filename(readyFile.filename);
+      try {
+        const existingBlobUrl =
+          blobUrlsRef.current[id] ||
+          (readyFile.fileUrl.startsWith('blob:') ? readyFile.fileUrl : '');
+        if (existingBlobUrl) {
+          const res = await fetch(existingBlobUrl);
+          const blob = await res.blob();
+          const outcome = await shareBlobViaWebShare(blob, safeFilename, 'video/mp4');
+          if (outcome === 'shared') {
+            setSavingStates((prev) => ({
+              ...prev,
+              [id]: { status: 'done', progress: 100, blobUrl: existingBlobUrl },
+            }));
+          }
+          return;
+        }
+
+        if (readyFile.sizeBytes > 300 * 1024 * 1024) {
+          await saveReadyFile(readyFile, true);
+          return;
+        }
+
+        setSavingStates((prev) => {
+          if (prev[id]?.status === 'saving') return prev;
+          return { ...prev, [id]: { status: 'saving', progress: 0 } };
+        });
+
+        const result = await downloadVerifiedFileChunks(readyFile, {
+          filename: safeFilename,
+          maxBlobBytes: 300 * 1024 * 1024,
+        });
+        if (result.expired || !result.blob) {
+          throw new Error(
+            '保存ファイルが見つかりません。「再キュー」から再取得してください。',
+          );
+        }
+
+        const blobUrl = URL.createObjectURL(result.blob);
+        blobUrlsRef.current[id] = blobUrl;
+
+        setSavingStates((prev) => ({
+          ...prev,
+          [id]: { status: 'ready', progress: 100, blobUrl },
+        }));
+
+        await shareBlobViaWebShare(result.blob, safeFilename, 'video/mp4');
+      } catch (err) {
+        setSavingStates((prev) => ({
+          ...prev,
+          [id]: {
+            status: 'error',
+            progress: 0,
+            error: err instanceof Error ? err.message : '共有保存に失敗しました',
+          },
+        }));
+      }
+    },
+    [downloadVerifiedFileChunks, saveReadyFile],
   );
 
   const activeItem =
@@ -848,6 +1204,7 @@ export function useDownloadManager(
     savingStates,
     latestReadyHistoryItem,
     latestReadyFile,
+    canShareFiles,
     enqueueDownload,
     cancelDownload,
     retryHistoryItem,
@@ -855,5 +1212,7 @@ export function useDownloadManager(
     clearHistory,
     dismissLatestReady,
     saveReadyFile,
+    directSaveReadyFile,
+    shareReadyFile,
   };
 }

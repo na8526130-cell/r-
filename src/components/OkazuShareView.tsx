@@ -3,6 +3,7 @@ import {
   ArrowUp,
   BookOpen,
   Check,
+  Download,
   FileText,
   Film,
   Image as ImageIcon,
@@ -14,6 +15,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import JSZip from 'jszip';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DragEvent, FormEvent } from 'react';
 import type {
@@ -26,6 +28,8 @@ import type {
 } from '../types';
 import { buildApiUrl } from '../utils/apiBase';
 import { apiFetch, isGasRuntime } from '../utils/gasTransport';
+import { dataUrlToBytes, sanitizeMangaFilename } from '../utils/mangaExporter';
+import { triggerBlobDownload } from '../utils/mp4Downloader';
 
 const MAX_TITLE_LEN = 50;
 const MAX_COMMENT_LEN = 100;
@@ -298,7 +302,7 @@ export function OkazuShareView({ apiBaseUrl, authToken }: OkazuShareViewProps) {
   const [composerError, setComposerError] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Detail modal + comment state
+  // Detail modal + comment + download state
   const [selectedPost, setSelectedPost] = useState<OkazuPost | null>(null);
   const [mangaFitWidth, setMangaFitWidth] = useState(true);
   const [zoomSrc, setZoomSrc] = useState<string | null>(null);
@@ -306,6 +310,21 @@ export function OkazuShareView({ apiBaseUrl, authToken }: OkazuShareViewProps) {
   const [commentBody, setCommentBody] = useState('');
   const [submittingComment, setSubmittingComment] = useState(false);
   const [commentError, setCommentError] = useState('');
+  const [downloadingFileId, setDownloadingFileId] = useState<string | null>(null);
+  const [downloadingZip, setDownloadingZip] = useState(false);
+  const [downloadProgressText, setDownloadProgressText] = useState('');
+  const [downloadError, setDownloadError] = useState('');
+  const [readyBlobUrls, setReadyBlobUrls] = useState<Record<string, string>>({});
+  const readyBlobUrlsRef = useRef<Record<string, string>>({});
+
+  useEffect(() => {
+    const urls = readyBlobUrlsRef.current;
+    return () => {
+      for (const u of Object.values(urls)) {
+        URL.revokeObjectURL(u);
+      }
+    };
+  }, []);
 
   const buildAuthHeaders = useCallback(
     (includeJson = false): Record<string, string> => {
@@ -751,6 +770,153 @@ export function OkazuShareView({ apiBaseUrl, authToken }: OkazuShareViewProps) {
   const titleLen = countChars(postTitle.trim());
   const commentLen = countChars(commentBody.trim());
   const isGasMode = isGasRuntime(apiBaseUrl);
+
+  const openPostModal = (post: OkazuPost) => {
+    setSelectedPost(post);
+    setCommentError('');
+    setDownloadError('');
+    setDownloadProgressText('');
+  };
+
+  const fetchOkazuFileBytes = async (file: OkazuFileRef): Promise<Uint8Array> => {
+    if (isGasMode) {
+      const cached = gasFileDataUrlCache.get(file.id);
+      if (cached) {
+        return dataUrlToBytes(cached).bytes;
+      }
+      const res = await apiFetch(
+        `/api/okazu/files/${encodeURIComponent(file.id)}?format=base64`,
+        { headers: buildAuthHeaders() },
+        apiBaseUrl,
+      );
+      const data = (await res.json()) as {
+        ok?: boolean;
+        dataUrl?: string;
+        error?: string;
+      };
+      if (!res.ok || !data?.ok || !data.dataUrl) {
+        throw new Error(data?.error || 'ファイルの取得に失敗しました');
+      }
+      if (file.mimeType.startsWith('image/')) {
+        if (gasFileDataUrlCache.size > 150) {
+          const oldest = gasFileDataUrlCache.keys().next().value;
+          if (oldest) gasFileDataUrlCache.delete(oldest);
+        }
+        gasFileDataUrlCache.set(file.id, data.dataUrl);
+      }
+      return dataUrlToBytes(data.dataUrl).bytes;
+    }
+
+    const res = await apiFetch(
+      `/api/okazu/files/${encodeURIComponent(file.id)}`,
+      { headers: buildAuthHeaders() },
+      apiBaseUrl,
+    );
+    if (!res.ok) {
+      throw new Error(`ファイルの取得に失敗しました (HTTP ${res.status})`);
+    }
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (!file.mimeType.startsWith('text/') && ct.includes('text/html')) {
+      throw new Error('メディアではなくHTMLページが返されたため保存を中止しました');
+    }
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (!file.mimeType.startsWith('text/') && bytes.length > 0) {
+      const headText = String.fromCharCode(...bytes.subarray(0, 32))
+        .trimStart()
+        .toLowerCase();
+      if (headText.startsWith('<!doc') || headText.startsWith('<html')) {
+        throw new Error('メディアではなくHTMLページが返されたため保存を中止しました');
+      }
+    }
+    return bytes;
+  };
+
+  const handleDownloadSingleFile = async (
+    file: OkazuFileRef,
+    customFilename?: string,
+  ) => {
+    const targetName = customFilename || file.fileName || 'download';
+    setDownloadError('');
+
+    const existingBlobUrl = readyBlobUrlsRef.current[file.id];
+    if (existingBlobUrl) {
+      triggerBlobDownload(existingBlobUrl, targetName);
+      return;
+    }
+
+    setDownloadingFileId(file.id);
+    try {
+      const bytes = await fetchOkazuFileBytes(file);
+      const owned = new Uint8Array(bytes);
+      const blob = new Blob([owned], {
+        type: file.mimeType || 'application/octet-stream',
+      });
+      const blobUrl = URL.createObjectURL(blob);
+      readyBlobUrlsRef.current[file.id] = blobUrl;
+      setReadyBlobUrls((prev) => ({ ...prev, [file.id]: blobUrl }));
+      triggerBlobDownload(blobUrl, targetName);
+    } catch (err) {
+      setDownloadError(
+        err instanceof Error ? err.message : 'ファイルのダウンロードに失敗しました',
+      );
+    } finally {
+      setDownloadingFileId(null);
+    }
+  };
+
+  const handleDownloadAllAsZip = async (post: OkazuPost) => {
+    if (post.files.length === 0 || downloadingZip) return;
+    setDownloadError('');
+    setDownloadingZip(true);
+    setDownloadProgressText(`準備中 (0/${post.files.length})...`);
+
+    try {
+      const zip = new JSZip();
+      const padLen = Math.max(3, String(post.files.length).length);
+      for (let i = 0; i < post.files.length; i++) {
+        const f = post.files[i];
+        setDownloadProgressText(`取得中 (${i + 1}/${post.files.length})...`);
+        const bytes = await fetchOkazuFileBytes(f);
+        const safeOriginal = (f.fileName || `file_${i + 1}`)
+          .replace(/[\r\n"/\\<>:*?|]+/g, '_')
+          .trim();
+        const entryName =
+          post.files.length > 1
+            ? `${String(i + 1).padStart(padLen, '0')}_${safeOriginal}`
+            : safeOriginal;
+        zip.file(entryName, bytes, { compression: 'STORE' });
+      }
+
+      if (post.category === 'text' && post.body.trim()) {
+        zip.file(`${sanitizeMangaFilename(post.title)}.txt`, `${post.title}\n\n${post.body}`);
+      }
+
+      setDownloadProgressText('ZIPを生成中...');
+      const zipBlob = await zip.generateAsync({
+        type: 'blob',
+        mimeType: 'application/zip',
+      });
+      const blobUrl = URL.createObjectURL(zipBlob);
+      triggerBlobDownload(blobUrl, `${sanitizeMangaFilename(post.title)}.zip`);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+    } catch (err) {
+      setDownloadError(
+        err instanceof Error ? err.message : 'ZIPダウンロードに失敗しました',
+      );
+    } finally {
+      setDownloadingZip(false);
+      setDownloadProgressText('');
+    }
+  };
+
+  const handleDownloadTextPost = (post: OkazuPost) => {
+    setDownloadError('');
+    const content = `${post.title}\n\n${post.body}`;
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const blobUrl = URL.createObjectURL(blob);
+    triggerBlobDownload(blobUrl, `${sanitizeMangaFilename(post.title)}.txt`);
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 30000);
+  };
 
   return (
     <section className="space-y-8">
@@ -1209,10 +1375,7 @@ export function OkazuShareView({ apiBaseUrl, authToken }: OkazuShareViewProps) {
               <button
                 key={post.id}
                 type="button"
-                onClick={() => {
-                  setSelectedPost(post);
-                  setCommentError('');
-                }}
+                onClick={() => openPostModal(post)}
                 className="group text-left rounded-xl border border-zinc-800/80 bg-[#111520] overflow-hidden flex flex-col transition-colors hover:border-zinc-600 hover:bg-[#151A28] focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
               >
                 {/* Media Preview */}
@@ -1372,11 +1535,17 @@ export function OkazuShareView({ apiBaseUrl, authToken }: OkazuShareViewProps) {
             </div>
 
             <div className="p-5 sm:p-6 space-y-8">
+              {downloadError && (
+                <div className="rounded-lg border border-rose-500/30 bg-rose-950/30 px-4 py-2.5 text-xs text-rose-200">
+                  {downloadError}
+                </div>
+              )}
+
               {/* Media Display */}
               {selectedPost.category === 'video' && selectedPost.files.length > 0 && (
                 <div className="space-y-3">
                   {selectedPost.files.map((f) => (
-                    <div key={f.id} className="space-y-2">
+                    <div key={f.id} className="space-y-2.5">
                       <OkazuMediaAsset
                         file={f}
                         apiBaseUrl={apiBaseUrl}
@@ -1384,9 +1553,37 @@ export function OkazuShareView({ apiBaseUrl, authToken }: OkazuShareViewProps) {
                         mode="video"
                         className="w-full max-h-[70vh] rounded-lg bg-black border border-zinc-800"
                       />
-                      <div className="flex items-center justify-between text-xs font-mono text-zinc-400">
-                        <span className="truncate">{f.fileName}</span>
-                        <span className="tabular-nums shrink-0">{formatFileSize(f.sizeBytes)}</span>
+                      <div className="flex flex-wrap items-center justify-between gap-3 text-xs font-mono text-zinc-400">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="truncate text-zinc-300">{f.fileName}</span>
+                          <span className="tabular-nums shrink-0 text-zinc-500">
+                            ({formatFileSize(f.sizeBytes)})
+                          </span>
+                        </div>
+                        {readyBlobUrls[f.id] ? (
+                          <a
+                            href={readyBlobUrls[f.id]}
+                            download={f.fileName || 'video.mp4'}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 font-sans text-xs font-semibold text-white hover:bg-emerald-500 transition-colors whitespace-nowrap shrink-0"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            動画を保存
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={downloadingFileId === f.id}
+                            onClick={() => void handleDownloadSingleFile(f)}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-2 font-sans text-xs font-semibold text-white hover:bg-rose-500 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+                          >
+                            {downloadingFileId === f.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Download className="w-3.5 h-3.5" />
+                            )}
+                            動画をダウンロード
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -1395,41 +1592,128 @@ export function OkazuShareView({ apiBaseUrl, authToken }: OkazuShareViewProps) {
 
               {selectedPost.category === 'manga' && selectedPost.files.length > 0 && (
                 <div className="space-y-4">
-                  <div className="flex items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="font-mono text-zinc-400 tabular-nums">
                       全 {selectedPost.files.length} ページ
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setMangaFitWidth((v) => !v)}
-                      className="rounded-lg border border-zinc-800 bg-[#111520] px-3 py-1.5 text-xs text-zinc-300 hover:text-white whitespace-nowrap shrink-0"
-                    >
-                      {mangaFitWidth ? '原寸幅表示に切替' : '画面幅に合わせる'}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={downloadingZip}
+                        onClick={() => void handleDownloadAllAsZip(selectedPost)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+                      >
+                        {downloadingZip ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Download className="w-3.5 h-3.5" />
+                        )}
+                        {downloadingZip
+                          ? downloadProgressText || 'ZIP作成中...'
+                          : `ZIPで一括ダウンロード (${selectedPost.files.length}P)`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMangaFitWidth((v) => !v)}
+                        className="rounded-lg border border-zinc-800 bg-[#111520] px-3 py-1.5 text-xs text-zinc-300 hover:text-white whitespace-nowrap shrink-0"
+                      >
+                        {mangaFitWidth ? '原寸幅表示に切替' : '画面幅に合わせる'}
+                      </button>
+                    </div>
                   </div>
                   <div className="space-y-3 flex flex-col items-center">
-                    {selectedPost.files.map((f, idx) => (
-                      <div
-                        key={f.id}
-                        className={`space-y-1 ${mangaFitWidth ? 'w-full max-w-2xl' : 'w-auto max-w-full'}`}
-                      >
-                        <OkazuMediaAsset
-                          file={f}
-                          apiBaseUrl={apiBaseUrl}
-                          authToken={authToken}
-                          mode="image"
-                          alt={`${selectedPost.title} - ${idx + 1}ページ`}
-                          onImageClick={(src) => setZoomSrc(src)}
-                          className="w-full h-auto rounded-lg border border-zinc-800/80 cursor-zoom-in"
-                        />
-                        <div className="text-right text-[11px] font-mono text-zinc-500 tabular-nums">
-                          {idx + 1} / {selectedPost.files.length}
+                    {selectedPost.files.map((f, idx) => {
+                      const padLen = Math.max(3, String(selectedPost.files.length).length);
+                      const numberedName = `${String(idx + 1).padStart(padLen, '0')}_${f.fileName}`;
+                      return (
+                        <div
+                          key={f.id}
+                          className={`space-y-1.5 ${mangaFitWidth ? 'w-full max-w-2xl' : 'w-auto max-w-full'}`}
+                        >
+                          <OkazuMediaAsset
+                            file={f}
+                            apiBaseUrl={apiBaseUrl}
+                            authToken={authToken}
+                            mode="image"
+                            alt={`${selectedPost.title} - ${idx + 1}ページ`}
+                            onImageClick={(src) => setZoomSrc(src)}
+                            className="w-full h-auto rounded-lg border border-zinc-800/80 cursor-zoom-in"
+                          />
+                          <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-zinc-500 tabular-nums">
+                            <span>
+                              {idx + 1} / {selectedPost.files.length}
+                            </span>
+                            {readyBlobUrls[f.id] ? (
+                              <a
+                                href={readyBlobUrls[f.id]}
+                                download={numberedName}
+                                className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-950/30 px-2.5 py-1 font-sans text-[11px] text-emerald-200 hover:bg-emerald-900/40 whitespace-nowrap shrink-0"
+                              >
+                                <Download className="w-3 h-3" />
+                                保存準備完了
+                              </a>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={downloadingFileId === f.id}
+                                onClick={() => void handleDownloadSingleFile(f, numberedName)}
+                                className="inline-flex items-center gap-1 rounded border border-zinc-800 bg-[#111520] px-2.5 py-1 font-sans text-[11px] text-zinc-300 hover:text-white hover:border-zinc-700 disabled:opacity-50 whitespace-nowrap shrink-0"
+                              >
+                                {downloadingFileId === f.id ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Download className="w-3 h-3" />
+                                )}
+                                保存
+                              </button>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}
+
+              {(selectedPost.category === 'image' || selectedPost.category === 'text') &&
+                (selectedPost.files.length > 0 || (selectedPost.category === 'text' && selectedPost.body)) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-mono text-zinc-400 tabular-nums">
+                      {selectedPost.files.length > 0
+                        ? `添付画像 ${selectedPost.files.length} 枚`
+                        : `${countChars(selectedPost.body)} 文字`}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {selectedPost.category === 'text' && selectedPost.body && (
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadTextPost(selectedPost)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-[#111520] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 hover:text-white whitespace-nowrap shrink-0"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          テキスト (.txt) を保存
+                        </button>
+                      )}
+                      {selectedPost.files.length > 1 && (
+                        <button
+                          type="button"
+                          disabled={downloadingZip}
+                          onClick={() => void handleDownloadAllAsZip(selectedPost)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+                        >
+                          {downloadingZip ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5" />
+                          )}
+                          {downloadingZip
+                            ? downloadProgressText || 'ZIP作成中...'
+                            : `すべてZIPでダウンロード (${selectedPost.files.length}枚)`}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
 
               {(selectedPost.category === 'image' || selectedPost.category === 'text') &&
                 selectedPost.files.length > 0 && (
@@ -1441,7 +1725,7 @@ export function OkazuShareView({ apiBaseUrl, authToken }: OkazuShareViewProps) {
                     }`}
                   >
                     {selectedPost.files.map((f) => (
-                      <div key={f.id} className="space-y-1.5">
+                      <div key={f.id} className="space-y-2">
                         <OkazuMediaAsset
                           file={f}
                           apiBaseUrl={apiBaseUrl}
@@ -1451,6 +1735,35 @@ export function OkazuShareView({ apiBaseUrl, authToken }: OkazuShareViewProps) {
                           onImageClick={(src) => setZoomSrc(src)}
                           className="w-full max-h-[70vh] object-contain rounded-lg border border-zinc-800/80 bg-[#0A0D14] cursor-zoom-in"
                         />
+                        <div className="flex items-center justify-between gap-2 text-xs font-mono text-zinc-400">
+                          <span className="truncate">
+                            {f.fileName} ({formatFileSize(f.sizeBytes)})
+                          </span>
+                          {readyBlobUrls[f.id] ? (
+                            <a
+                              href={readyBlobUrls[f.id]}
+                              download={f.fileName || 'download'}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-950/30 px-3 py-1.5 font-sans text-xs font-medium text-emerald-200 hover:bg-emerald-900/40 whitespace-nowrap shrink-0"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              保存準備完了
+                            </a>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={downloadingFileId === f.id}
+                              onClick={() => void handleDownloadSingleFile(f)}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-[#111520] px-3 py-1.5 font-sans text-xs font-medium text-zinc-200 hover:bg-zinc-800 hover:text-white disabled:opacity-50 whitespace-nowrap shrink-0"
+                            >
+                              {downloadingFileId === f.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Download className="w-3.5 h-3.5" />
+                              )}
+                              ダウンロード
+                            </button>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>

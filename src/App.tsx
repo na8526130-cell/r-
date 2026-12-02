@@ -1,10 +1,10 @@
 import {
   Check,
   Download,
-  ExternalLink,
   ListChecks,
   Loader2,
   Play,
+  Share2,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -2078,6 +2078,7 @@ export default function App() {
                             ? downloadManager.savingStates[readyFileForCurrent.id] ?? null
                             : null
                         }
+                        canShareFiles={downloadManager.canShareFiles}
                         onEnqueueDownload={(input) => {
                           downloadManager.enqueueDownload({
                             ...input,
@@ -2086,6 +2087,8 @@ export default function App() {
                         }}
                         onCancelDownload={downloadManager.cancelDownload}
                         onSaveReadyFile={(rf) => void downloadManager.saveReadyFile(rf)}
+                        onDirectSaveReadyFile={downloadManager.directSaveReadyFile}
+                        onShareReadyFile={(rf) => void downloadManager.shareReadyFile(rf)}
                         onOpenDownloadsTab={() => setActiveTab('downloads')}
                       />
                     );
@@ -2259,10 +2262,13 @@ export default function App() {
             history={downloadManager.history}
             readyFiles={downloadManager.readyFiles}
             savingStates={downloadManager.savingStates}
+            canShareFiles={downloadManager.canShareFiles}
             onCancel={downloadManager.cancelDownload}
             onRetry={downloadManager.retryHistoryItem}
             onPlayHistory={handlePlayHistoryItem}
             onSaveReadyFile={(rf) => void downloadManager.saveReadyFile(rf)}
+            onDirectSaveReadyFile={downloadManager.directSaveReadyFile}
+            onShareReadyFile={(rf) => void downloadManager.shareReadyFile(rf)}
             onRemoveHistory={downloadManager.removeHistoryItem}
             onClearHistory={downloadManager.clearHistory}
           />
@@ -2586,15 +2592,26 @@ export default function App() {
                           {latestSavingState?.status === 'done' ? '保存済み' : '保存'}
                         </button>
                       )}
-                      <a
-                        href={latestReadyFile.fileUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-950/30 px-2.5 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-900/40 transition-colors whitespace-nowrap"
+                      <button
+                        type="button"
+                        disabled={latestSavingState?.status === 'saving'}
+                        onClick={() => downloadManager.directSaveReadyFile(latestReadyFile)}
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-950/30 px-2.5 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-900/40 transition-colors disabled:opacity-50 whitespace-nowrap"
                       >
-                        <ExternalLink className="w-3 h-3" />
-                        別タブ保存
-                      </a>
+                        <Download className="w-3 h-3" />
+                        直接保存
+                      </button>
+                      {downloadManager.canShareFiles && (
+                        <button
+                          type="button"
+                          disabled={latestSavingState?.status === 'saving'}
+                          onClick={() => void downloadManager.shareReadyFile(latestReadyFile)}
+                          className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-950/30 px-2.5 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-900/40 transition-colors disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <Share2 className="w-3 h-3" />
+                          共有保存
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setActiveTab('downloads')}
@@ -2611,6 +2628,9 @@ export default function App() {
                         <X className="w-3.5 h-3.5" />
                       </button>
                     </div>
+                    {latestSavingState?.status === 'error' && latestSavingState.error && (
+                      <p className="w-full text-[11px] text-rose-300">{latestSavingState.error}</p>
+                    )}
                   </div>
                 )
               )}

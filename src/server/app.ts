@@ -3240,13 +3240,13 @@ export function createApiApp(): express.Express {
     const jobId = String(req.params.id ?? '');
     const fileInfo = getCompletedJobFile(jobId);
     if (!fileInfo) {
-      res.status(404).send('Download file expired or not found');
+      res.status(404).type('text/plain; charset=utf-8').send('Download file expired or not found');
       return;
     }
 
     const totalSize = fileInfo.sizeBytes;
     if (totalSize <= 0) {
-      res.status(404).send('Download file is empty');
+      res.status(404).type('text/plain; charset=utf-8').send('Download file is empty');
       return;
     }
 
@@ -3644,11 +3644,20 @@ export function createApiApp(): express.Express {
 
       const total = fileInfo.sizeBytes;
       const encodedName = encodeURIComponent(fileInfo.fileName);
+      const isDownload = req.query.download === '1' || req.query.download === 'true';
+      const asciiFallback =
+        fileInfo.fileName
+          .replace(/[^\x20-\x7e]/g, '_')
+          .replace(/["\\;]/g, '_')
+          .trim() || 'file';
       res.setHeader('Content-Type', fileInfo.mimeType);
       res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'private, max-age=86400');
-      res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodedName}`);
+      res.setHeader(
+        'Content-Disposition',
+        `${isDownload ? 'attachment' : 'inline'}; filename="${asciiFallback}"; filename*=UTF-8''${encodedName}`,
+      );
 
       const rangeHeader = req.headers.range;
       if (rangeHeader && total > 0) {

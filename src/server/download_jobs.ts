@@ -1,10 +1,15 @@
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import muxjs from 'mux.js';
 import type { SourceSite } from '../types.ts';
+import {
+  createAudSafeTsTransmuxer,
+  ProgressiveMp4Assembler,
+  stripDisguisedTsHeader,
+} from '../utils/tsMp4Transmuxer.ts';
 import { extractStreamsFromHtml } from './extractor.ts';
 import {
   ALL_ALLOWED_SITE_HOSTS,
@@ -18,13 +23,11 @@ import type { FetchPageOptions } from './fetcher.ts';
 import {
   parseHlsMasterVariants,
   parseMediaPlaylist,
-  patchInitSegmentDuration,
   sequenceToIv,
 } from './hls_downloader.ts';
 import {
   resolveStreamsVia123av,
   resolveStreamsViaJavgg,
-  stripDisguisedPngHeader,
 } from './missav_resolver.ts';
 import { sanitizeSlug, validateExternalUrl } from './security.ts';
 import {
@@ -145,6 +148,230 @@ function closeStream(stream: fs.WriteStream): Promise<void> {
       resolve();
     });
   });
+}
+
+function stripTsBuffer(buf: Buffer): Buffer {
+  const res = stripDisguisedTsHeader(buf);
+  if (!res.stripped) return buf;
+  const off = res.bytes.byteOffset - buf.byteOffset;
+  return buf.subarray(off, off + res.bytes.byteLength);
+}
+
+let ffmpegAvailablePromise: Promise<boolean> | null = null;
+function isFfmpegAvailable(): Promise<boolean> {
+  if (ffmpegAvailablePromise) return ffmpegAvailablePromise;
+  ffmpegAvailablePromise = new Promise<boolean>((resolve) => {
+    try {
+      const child = spawn('ffmpeg', ['-version'], {
+        shell: false,
+        stdio: 'ignore',
+      });
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        resolve(false);
+      }, 3000);
+      child.once('error', () => {
+        clearTimeout(timer);
+        resolve(false);
+      });
+      child.once('exit', (code) => {
+        clearTimeout(timer);
+        resolve(code === 0);
+      });
+    } catch {
+      resolve(false);
+    }
+  });
+  return ffmpegAvailablePromise;
+}
+
+function runFfmpegArgs(args: string[], signal: AbortSignal): Promise<{ ok: boolean; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const child = spawn('ffmpeg', args, {
+      shell: false,
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (stderr.length < 4000) {
+        stderr += chunk.toString('utf8');
+      }
+    });
+
+    const onAbort = () => {
+      child.kill('SIGTERM');
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+
+    child.once('error', (err) => {
+      signal.removeEventListener('abort', onAbort);
+      resolve({ ok: false, stderr: err.message });
+    });
+    child.once('exit', (code) => {
+      signal.removeEventListener('abort', onAbort);
+      if (signal.aborted) {
+        reject(new DOMException('Aborted', 'AbortError'));
+        return;
+      }
+      resolve({ ok: code === 0, stderr: stderr.trim() });
+    });
+  });
+}
+
+async function remuxToProgressiveMp4WithFfmpeg(
+  inputPath: string,
+  outputPath: string,
+  isFmp4Input: boolean,
+  signal: AbortSignal,
+): Promise<void> {
+  if (isFmp4Input) {
+    const res = await runFfmpegArgs(
+      ['-y', '-v', 'error', '-i', inputPath, '-c', 'copy', '-movflags', '+faststart', '-f', 'mp4', outputPath],
+      signal,
+    );
+    if (!res.ok) {
+      throw new Error(`ffmpeg remux failed: ${res.stderr || 'unknown error'}`);
+    }
+    return;
+  }
+
+  // Try standard MPEG-TS copy + ADTS->ASC bitstream filter for AAC audio first
+  const firstTry = await runFfmpegArgs(
+    [
+      '-y',
+      '-v',
+      'error',
+      '-fflags',
+      '+genpts',
+      '-i',
+      inputPath,
+      '-c',
+      'copy',
+      '-bsf:a',
+      'aac_adtstoasc',
+      '-movflags',
+      '+faststart',
+      '-f',
+      'mp4',
+      outputPath,
+    ],
+    signal,
+  );
+  if (firstTry.ok) return;
+
+  // Retry without aac_adtstoasc (handles video-only or MP3/already-ASC audio streams)
+  await fsp.unlink(outputPath).catch(() => {});
+  const secondTry = await runFfmpegArgs(
+    [
+      '-y',
+      '-v',
+      'error',
+      '-fflags',
+      '+genpts',
+      '-i',
+      inputPath,
+      '-c',
+      'copy',
+      '-movflags',
+      '+faststart',
+      '-f',
+      'mp4',
+      outputPath,
+    ],
+    signal,
+  );
+  if (!secondTry.ok) {
+    throw new Error(`ffmpeg remux failed: ${secondTry.stderr || firstTry.stderr || 'unknown error'}`);
+  }
+}
+
+function assertBufferNotHtmlOrPlaylist(head: Buffer): void {
+  if (head.length < 8) {
+    throw new Error('取得したMP4データが空または破損しています');
+  }
+  const prefix = head.subarray(0, 64).toString('utf8').trimStart().toLowerCase();
+  if (prefix.startsWith('<!doc') || prefix.startsWith('<html') || prefix.startsWith('#extm3u')) {
+    throw new Error('MP4ではなくHTMLまたはプレイリストが返されました');
+  }
+}
+
+async function streamDirectMp4ToFile(
+  targetUrl: string,
+  headers: Record<string, string>,
+  destPath: string,
+  signal: AbortSignal,
+  onBytes: (totalBytes: number) => void,
+): Promise<number> {
+  const MAX_DIRECT_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
+  let currentUrl = targetUrl;
+
+  for (let hop = 0; hop <= 6; hop++) {
+    await validateExternalUrl(currentUrl);
+    const res = await fetch(currentUrl, {
+      method: 'GET',
+      headers,
+      redirect: 'manual',
+      signal,
+    });
+
+    if ([301, 302, 303, 307, 308].includes(res.status)) {
+      const loc = res.headers.get('location') || '';
+      await res.body?.cancel().catch(() => {});
+      if (loc) {
+        currentUrl = new URL(loc, currentUrl).toString();
+        continue;
+      }
+    }
+
+    if (!res.ok || !res.body) {
+      await res.body?.cancel().catch(() => {});
+      throw new Error(`HTTP ${res.status}`);
+    }
+
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('text/html')) {
+      await res.body.cancel().catch(() => {});
+      throw new Error('MP4ではなくHTMLが返されました');
+    }
+
+    const ws = fs.createWriteStream(destPath);
+    let totalBytes = 0;
+    let checkedHead = false;
+    try {
+      const reader = res.body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        const buf = Buffer.from(value);
+        if (!checkedHead) {
+          assertBufferNotHtmlOrPlaylist(buf);
+          checkedHead = true;
+        }
+        totalBytes += buf.length;
+        if (totalBytes > MAX_DIRECT_BYTES) {
+          await reader.cancel().catch(() => {});
+          throw new Error('MP4ファイルサイズが上限を超えています');
+        }
+        await writeChunkToStream(ws, buf);
+        onBytes(totalBytes);
+      }
+      await closeStream(ws);
+      if (totalBytes < 16) {
+        throw new Error('取得したMP4データが空です');
+      }
+      return totalBytes;
+    } catch (err) {
+      ws.destroy();
+      throw err;
+    }
+  }
+
+  throw new Error('リダイレクト回数が上限を超えました');
 }
 
 const jobs: InternalDownloadJob[] = [];
@@ -271,6 +498,7 @@ async function runJob(job: InternalDownloadJob): Promise<void> {
 
   await fsp.mkdir(JOBS_DIR, { recursive: true });
   const partPath = path.join(JOBS_DIR, `${job.id}.mp4.part`);
+  const rawInputPath = path.join(JOBS_DIR, `${job.id}.raw.tmp`);
   const finalPath = path.join(JOBS_DIR, `${job.id}.mp4`);
   let writeStream: fs.WriteStream | null = null;
 
@@ -405,20 +633,48 @@ async function runJob(job: InternalDownloadJob): Promise<void> {
     // Direct MP4 case (e.g. Twrank / XVideos / direct MP4 URL)
     if (/\.mp4(\?|$)/i.test(validated.pathname)) {
       const startTime = performance.now();
-      const mp4Res = await bridgeFetchBinary(targetUrl, reqHeaders, {
-        timeoutSec: 60,
-        maxBytes: 150 * 1024 * 1024,
-      });
-      if (!mp4Res.ok || mp4Res.buffer.length === 0) {
-        throw new Error(`MP4取得失敗: HTTP ${mp4Res.status}`);
-      }
-      await fsp.writeFile(finalPath, mp4Res.buffer);
-      const elapsed = Math.max(0.05, (performance.now() - startTime) / 1000);
       job.totalSegments = 1;
+      job.status = 'downloading';
+      let byteCount = 0;
+
+      try {
+        byteCount = await streamDirectMp4ToFile(
+          targetUrl,
+          reqHeaders,
+          partPath,
+          signal,
+          (downloaded) => {
+            const elapsed = Math.max(0.1, (performance.now() - startTime) / 1000);
+            job.downloadedBytes = downloaded;
+            job.bytesPerSec = Math.round(downloaded / elapsed);
+          },
+        );
+      } catch (directErr) {
+        if (signal.aborted || (directErr instanceof DOMException && directErr.name === 'AbortError')) {
+          throw directErr;
+        }
+        await fsp.unlink(partPath).catch(() => {});
+        const mp4Res = await bridgeFetchBinary(targetUrl, reqHeaders, {
+          timeoutSec: 60,
+          maxBytes: 25 * 1024 * 1024,
+        });
+        if (!mp4Res.ok || mp4Res.buffer.length === 0) {
+          throw new Error(
+            directErr instanceof Error ? `MP4取得失敗: ${directErr.message}` : `MP4取得失敗: HTTP ${mp4Res.status}`,
+          );
+        }
+        assertBufferNotHtmlOrPlaylist(mp4Res.buffer);
+        await fsp.writeFile(partPath, mp4Res.buffer);
+        byteCount = mp4Res.buffer.length;
+      }
+
+      job.status = 'finalizing';
+      await fsp.rename(partPath, finalPath);
+      const elapsed = Math.max(0.05, (performance.now() - startTime) / 1000);
       job.completedSegments = 1;
-      job.downloadedBytes = mp4Res.buffer.length;
-      job.bytesPerSec = Math.round(mp4Res.buffer.length / elapsed);
-      job.sizeBytes = mp4Res.buffer.length;
+      job.downloadedBytes = byteCount;
+      job.bytesPerSec = Math.round(byteCount / elapsed);
+      job.sizeBytes = byteCount;
       job.filePath = finalPath;
       job.status = 'completed';
       job.completedAt = Date.now();
@@ -486,20 +742,23 @@ async function runJob(job: InternalDownloadJob): Promise<void> {
       for (let attempt = 0; attempt < 2; attempt++) {
         if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
         try {
-          const segRes = await bridgeFetchBinary(seg.url, reqHeaders, {
+          const segHeaders = seg.byteRange
+            ? { ...reqHeaders, Range: `bytes=${seg.byteRange.start}-${seg.byteRange.end}` }
+            : reqHeaders;
+          const segRes = await bridgeFetchBinary(seg.url, segHeaders, {
             timeoutSec: 20,
             maxBytes: 20 * 1024 * 1024,
           });
           if (!segRes.ok || segRes.buffer.length === 0) {
             throw new Error(`セグメント取得失敗 (${seg.sequence + 1}): HTTP ${segRes.status}`);
           }
-          let data = stripDisguisedPngHeader(segRes.buffer).buffer;
+          let data = seg.key ? segRes.buffer : stripTsBuffer(segRes.buffer);
           if (seg.key) {
             const keyBuf = await getAesKey(seg.key.uri);
             const iv = seg.key.iv ?? sequenceToIv(seg.sequence);
             const decipher = crypto.createDecipheriv('aes-128-cbc', keyBuf, iv);
             data = Buffer.concat([decipher.update(data), decipher.final()]);
-            data = stripDisguisedPngHeader(data).buffer;
+            data = stripTsBuffer(data);
           }
           return data;
         } catch (err) {
@@ -512,17 +771,20 @@ async function runJob(job: InternalDownloadJob): Promise<void> {
         : new Error(`セグメント取得失敗 (${seg.sequence + 1})`);
     };
 
-    writeStream = fs.createWriteStream(partPath);
+    const hasFfmpeg = await isFfmpegAvailable();
+    writeStream = fs.createWriteStream(rawInputPath);
     let writeChain: Promise<void> = Promise.resolve();
     let writtenBytes = 0;
 
-    const enqueueWrite = (buf: Buffer) => {
-      if (buf.length === 0) return;
-      writtenBytes += buf.length;
+    const enqueueWrite = (buf: Buffer | Uint8Array) => {
+      if (buf.byteLength === 0) return;
+      const nodeBuf = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+      writtenBytes += nodeBuf.length;
       const activeStream = writeStream!;
-      writeChain = writeChain.then(() => writeChunkToStream(activeStream, buf));
+      writeChain = writeChain.then(() => writeChunkToStream(activeStream, nodeBuf));
     };
 
+    let initMapBuffer: Buffer | null = null;
     if (parsed.initMapUrl) {
       const mapRes = await bridgeFetchBinary(parsed.initMapUrl, reqHeaders, {
         timeoutSec: 15,
@@ -531,25 +793,33 @@ async function runJob(job: InternalDownloadJob): Promise<void> {
       if (!mapRes.ok) {
         throw new Error('fMP4 初期化セグメントの取得に失敗しました');
       }
-      enqueueWrite(patchInitSegmentDuration(mapRes.buffer, parsed.totalDuration));
+      initMapBuffer = mapRes.buffer;
+      if (hasFfmpeg) {
+        enqueueWrite(initMapBuffer);
+      }
     }
 
-    const transmuxer = parsed.initMapUrl
-      ? null
-      : new muxjs.mp4.Transmuxer({ keepOriginalTimestamps: false });
+    // When ffmpeg is absent, fall back to pure-JS ProgressiveMp4Assembler writing mdat payloads to rawInputPath
+    const fallbackAssembler = !hasFfmpeg
+      ? new ProgressiveMp4Assembler((chunk) => enqueueWrite(chunk))
+      : null;
+    if (fallbackAssembler && initMapBuffer) {
+      fallbackAssembler.feedInitSegment(initMapBuffer);
+    }
 
-    if (transmuxer) {
-      let wroteInit = false;
-      transmuxer.on('data', (segment) => {
+    const fallbackTransmuxer =
+      !hasFfmpeg && !parsed.initMapUrl
+        ? createAudSafeTsTransmuxer({ keepOriginalTimestamps: false })
+        : null;
+
+    if (fallbackTransmuxer && fallbackAssembler) {
+      fallbackTransmuxer.on('data', (segment) => {
         if (signal.aborted) return;
-        if (!wroteInit && segment.initSegment) {
-          enqueueWrite(
-            patchInitSegmentDuration(segment.initSegment, parsed.totalDuration),
-          );
-          wroteInit = true;
+        if (segment.initSegment) {
+          fallbackAssembler.feedInitSegment(segment.initSegment);
         }
         if (segment.data.length > 0) {
-          enqueueWrite(Buffer.from(segment.data));
+          fallbackAssembler.feedFragment(segment.data);
         }
       });
     }
@@ -581,11 +851,13 @@ async function runJob(job: InternalDownloadJob): Promise<void> {
         nextToFlush++;
         advanced = true;
 
-        if (transmuxer) {
-          transmuxer.push(new Uint8Array(buf));
-          transmuxer.flush();
-        } else {
+        if (hasFfmpeg) {
           enqueueWrite(buf);
+        } else if (fallbackTransmuxer) {
+          fallbackTransmuxer.push(new Uint8Array(buf));
+          fallbackTransmuxer.flush();
+        } else if (fallbackAssembler) {
+          fallbackAssembler.feedFragment(buf);
         }
       }
       if (advanced) {
@@ -627,7 +899,7 @@ async function runJob(job: InternalDownloadJob): Promise<void> {
       signal.removeEventListener('abort', onAbort);
       pendingResults.clear();
       wakeWaiters();
-      transmuxer?.dispose?.();
+      fallbackTransmuxer?.dispose?.();
     }
 
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -637,8 +909,43 @@ async function runJob(job: InternalDownloadJob): Promise<void> {
     await closeStream(writeStream);
     writeStream = null;
 
+    if (hasFfmpeg) {
+      await remuxToProgressiveMp4WithFfmpeg(
+        rawInputPath,
+        partPath,
+        Boolean(parsed.initMapUrl),
+        signal,
+      );
+      await fsp.unlink(rawInputPath).catch(() => {});
+    } else if (fallbackAssembler) {
+      if (fallbackAssembler.totalMdatPayloadBytes === 0) {
+        throw new Error('有効な映像・音声データが見つかりませんでした');
+      }
+      const { ftyp, moov, mdatHeader } = fallbackAssembler.finalize();
+      const outStream = fs.createWriteStream(partPath);
+      try {
+        await writeChunkToStream(outStream, Buffer.from(ftyp));
+        await writeChunkToStream(outStream, Buffer.from(moov));
+        await writeChunkToStream(outStream, Buffer.from(mdatHeader));
+        await new Promise<void>((resolve, reject) => {
+          const rs = fs.createReadStream(rawInputPath);
+          rs.on('error', reject);
+          outStream.on('error', reject);
+          rs.on('end', () => closeStream(outStream).then(resolve, reject));
+          rs.pipe(outStream, { end: false });
+        });
+      } catch (err) {
+        outStream.destroy();
+        throw err;
+      }
+      await fsp.unlink(rawInputPath).catch(() => {});
+    }
+
     await fsp.rename(partPath, finalPath);
     const stat = await fsp.stat(finalPath);
+    if (stat.size < 16) {
+      throw new Error('生成されたMP4ファイルが空です');
+    }
 
     const finalElapsed = Math.max(0.1, (performance.now() - startTime) / 1000);
     job.completedSegments = parsed.segments.length;
@@ -655,6 +962,7 @@ async function runJob(job: InternalDownloadJob): Promise<void> {
       writeStream.destroy();
       writeStream = null;
     }
+    await fsp.unlink(rawInputPath).catch(() => {});
     await fsp.unlink(partPath).catch(() => {});
     await fsp.unlink(finalPath).catch(() => {});
 

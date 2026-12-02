@@ -1,8 +1,13 @@
 import crypto from 'node:crypto';
 import type { Response } from 'express';
-import muxjs from 'mux.js';
+import {
+  createAudSafeTsTransmuxer,
+  hasValidVideoInitSegment,
+  patchInitSegmentDurationBytes,
+  rewriteFragmentSequenceNumbers,
+  stripDisguisedTsHeader,
+} from '../utils/tsMp4Transmuxer.ts';
 import { bridgeFetchBinary, DEFAULT_USER_AGENT } from './fetcher.ts';
-import { stripDisguisedPngHeader } from './missav_resolver.ts';
 import { isSafeHttpUrl, validateExternalUrl } from './security.ts';
 
 export interface ParsedHlsVariant {
@@ -17,14 +22,15 @@ interface SegmentKeyInfo {
   iv?: Buffer;
 }
 
-interface ParsedSegment {
+export interface ParsedSegment {
   url: string;
   duration: number;
   sequence: number;
+  byteRange?: { start: number; end: number };
   key?: SegmentKeyInfo;
 }
 
-interface ParsedMediaPlaylist {
+export interface ParsedMediaPlaylist {
   totalDuration: number;
   initMapUrl?: string;
   segments: ParsedSegment[];
@@ -83,6 +89,8 @@ export function parseMediaPlaylist(
   let currentDuration = 0;
   let initMapUrl: string | undefined;
   let currentKey: SegmentKeyInfo | undefined;
+  let nextByteRangeOffset = 0;
+  let pendingByteRange: { start: number; end: number } | undefined;
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
@@ -125,6 +133,23 @@ export function parseMediaPlaylist(
       continue;
     }
 
+    if (line.startsWith('#EXT-X-BYTERANGE:')) {
+      const spec = line.slice('#EXT-X-BYTERANGE:'.length).trim();
+      const [lenStr, offStr] = spec.split('@');
+      const len = Number.parseInt(lenStr ?? '0', 10);
+      if (Number.isFinite(len) && len > 0) {
+        const start =
+          offStr !== undefined && offStr !== ''
+            ? Number.parseInt(offStr, 10)
+            : nextByteRangeOffset;
+        if (Number.isFinite(start) && start >= 0) {
+          pendingByteRange = { start, end: start + len - 1 };
+          nextByteRangeOffset = start + len;
+        }
+      }
+      continue;
+    }
+
     if (line.startsWith('#EXTINF:')) {
       const dur = Number.parseFloat(line.slice(8).split(',')[0] ?? '0');
       currentDuration = Number.isFinite(dur) ? dur : 0;
@@ -141,10 +166,12 @@ export function parseMediaPlaylist(
         url: segUrl,
         duration: currentDuration,
         sequence: mediaSequence + segments.length,
+        byteRange: pendingByteRange,
         key: currentKey,
       });
       totalDuration += currentDuration;
       currentDuration = 0;
+      pendingByteRange = undefined;
     } catch {
       // Ignore invalid segment line
     }
@@ -161,50 +188,14 @@ export function patchInitSegmentDuration(
   initRaw: Uint8Array,
   totalDurationSec: number,
 ): Buffer {
-  const buf = Buffer.from(initRaw);
-  if (!Number.isFinite(totalDurationSec) || totalDurationSec <= 0) {
-    return buf;
-  }
+  return Buffer.from(patchInitSegmentDurationBytes(initRaw, totalDurationSec));
+}
 
-  let movieTimescale = 90000;
-
-  const patchBox = (start: number, end: number) => {
-    let off = start;
-    while (off + 8 <= end) {
-      const size = buf.readUInt32BE(off);
-      if (size < 8 || off + size > end) break;
-      const type = buf.subarray(off + 4, off + 8).toString('ascii');
-
-      if (type === 'moov' || type === 'trak' || type === 'mdia' || type === 'mvex') {
-        patchBox(off + 8, off + size);
-      } else if (type === 'mvhd' && size >= 28) {
-        const version = buf[off + 8];
-        if (version === 0) {
-          movieTimescale = buf.readUInt32BE(off + 20) || 90000;
-          const dur = Math.min(0xfffffffe, Math.round(totalDurationSec * movieTimescale));
-          buf.writeUInt32BE(dur, off + 24);
-        }
-      } else if (type === 'tkhd' && size >= 32) {
-        const version = buf[off + 8];
-        if (version === 0) {
-          const dur = Math.min(0xfffffffe, Math.round(totalDurationSec * movieTimescale));
-          buf.writeUInt32BE(dur, off + 28);
-        }
-      } else if (type === 'mdhd' && size >= 28) {
-        const version = buf[off + 8];
-        if (version === 0) {
-          const mediaTimescale = buf.readUInt32BE(off + 20) || 90000;
-          const dur = Math.min(0xfffffffe, Math.round(totalDurationSec * mediaTimescale));
-          buf.writeUInt32BE(dur, off + 24);
-        }
-      }
-
-      off += size;
-    }
-  };
-
-  patchBox(0, buf.length);
-  return buf;
+function stripTsBuffer(buf: Buffer): Buffer {
+  const res = stripDisguisedTsHeader(buf);
+  if (!res.stripped) return buf;
+  const off = res.bytes.byteOffset - buf.byteOffset;
+  return buf.subarray(off, off + res.bytes.byteLength);
 }
 
 export function sequenceToIv(sequence: number): Buffer {
@@ -256,6 +247,15 @@ export async function streamHlsDownload(options: {
     } else if (targetHost.includes('missav')) {
       reqHeaders.Referer = 'https://missav.ws/';
       reqHeaders.Origin = 'https://missav.ws';
+    } else if (targetHost.includes('xvideos')) {
+      reqHeaders.Referer = 'https://www.xvideos.com/';
+      reqHeaders.Origin = 'https://www.xvideos.com';
+    } else if (targetHost.includes('jable.tv')) {
+      reqHeaders.Referer = 'https://jable.tv/';
+      reqHeaders.Origin = 'https://jable.tv';
+    } else if (targetHost.includes('xsz-av.com')) {
+      reqHeaders.Referer = 'https://jp.xsz-av.com/';
+      reqHeaders.Origin = 'https://jp.xsz-av.com';
     } else if (
       targetHost.includes('f4splay') ||
       targetHost.includes('f4stream') ||
@@ -321,7 +321,10 @@ export async function streamHlsDownload(options: {
 
   const keyCache = new Map<string, Buffer>();
   const fetchSegmentBytes = async (seg: ParsedSegment): Promise<Buffer> => {
-    const segRes = await bridgeFetchBinary(seg.url, reqHeaders, {
+    const segHeaders = seg.byteRange
+      ? { ...reqHeaders, Range: `bytes=${seg.byteRange.start}-${seg.byteRange.end}` }
+      : reqHeaders;
+    const segRes = await bridgeFetchBinary(seg.url, segHeaders, {
       timeoutSec: 20,
       maxBytes: 20 * 1024 * 1024,
     });
@@ -329,7 +332,7 @@ export async function streamHlsDownload(options: {
       throw new Error(`セグメント取得失敗 (${seg.sequence}): HTTP ${segRes.status}`);
     }
 
-    let data = stripDisguisedPngHeader(segRes.buffer).buffer;
+    let data = seg.key ? segRes.buffer : stripTsBuffer(segRes.buffer);
     if (seg.key) {
       let keyBuf = keyCache.get(seg.key.uri);
       if (!keyBuf) {
@@ -346,7 +349,7 @@ export async function streamHlsDownload(options: {
       const iv = seg.key.iv ?? sequenceToIv(seg.sequence);
       const decipher = crypto.createDecipheriv('aes-128-cbc', keyBuf, iv);
       data = Buffer.concat([decipher.update(data), decipher.final()]);
-      data = stripDisguisedPngHeader(data).buffer;
+      data = stripTsBuffer(data);
     }
     return data;
   };
@@ -376,46 +379,82 @@ export async function streamHlsDownload(options: {
     return;
   }
 
-  // Pure JS MPEG-TS -> MP4 transmuxer (zero ffmpeg dependency) or raw TS stream
+  // Pure JS MPEG-TS -> MP4 transmuxer (AUD-safe, monotonic mfhd, valid video init guard) or raw TS stream
   const transmuxer =
     options.format === 'mp4'
-      ? new muxjs.mp4.Transmuxer({ keepOriginalTimestamps: false })
+      ? createAudSafeTsTransmuxer({ keepOriginalTimestamps: false })
       : null;
 
+  let wroteInit = false;
+  let latestInit: Uint8Array | null = null;
+  const pendingFragmentData: Uint8Array[] = [];
+  const mfhdSeq = { value: 1 };
+
+  const flushBufferedHeaderAndFragments = () => {
+    if (wroteInit || !latestInit || options.isAborted()) return;
+    options.res.write(patchInitSegmentDuration(latestInit, parsed.totalDuration));
+    wroteInit = true;
+    while (pendingFragmentData.length > 0) {
+      const frag = pendingFragmentData.shift()!;
+      if (options.isAborted()) break;
+      options.res.write(Buffer.from(rewriteFragmentSequenceNumbers(frag, mfhdSeq)));
+    }
+  };
+
   if (transmuxer) {
-    let wroteInit = false;
     transmuxer.on('data', (segment) => {
       if (options.isAborted()) return;
-      if (!wroteInit && segment.initSegment) {
-        const patchedInit = patchInitSegmentDuration(
-          segment.initSegment,
-          parsed.totalDuration,
-        );
-        options.res.write(patchedInit);
-        wroteInit = true;
+      if (segment.initSegment) {
+        latestInit = segment.initSegment;
       }
+
+      if (!wroteInit) {
+        if (segment.data.length > 0) {
+          pendingFragmentData.push(new Uint8Array(segment.data));
+        }
+        const status = latestInit
+          ? hasValidVideoInitSegment(latestInit)
+          : { hasVideo: false, videoReady: false, hasAudio: false };
+        if (
+          latestInit &&
+          ((status.hasVideo && status.videoReady) ||
+            (!status.hasVideo && status.hasAudio && pendingFragmentData.length >= 3))
+        ) {
+          flushBufferedHeaderAndFragments();
+        }
+        return;
+      }
+
       if (segment.data.length > 0) {
-        options.res.write(Buffer.from(segment.data));
+        const fixedFrag = rewriteFragmentSequenceNumbers(segment.data, mfhdSeq);
+        options.res.write(Buffer.from(fixedFrag));
       }
     });
   }
 
   // Fetch segments in small ordered batches of 3 for fast throughput & low RAM
   const BATCH_SIZE = 3;
-  for (let i = 0; i < parsed.segments.length; i += BATCH_SIZE) {
-    if (options.isAborted()) break;
-    const batch = parsed.segments.slice(i, i + BATCH_SIZE);
-    const buffers = await Promise.all(batch.map((s) => fetchSegmentBytes(s)));
-
-    for (const buf of buffers) {
+  try {
+    for (let i = 0; i < parsed.segments.length; i += BATCH_SIZE) {
       if (options.isAborted()) break;
-      if (transmuxer) {
-        transmuxer.push(new Uint8Array(buf));
-        transmuxer.flush();
-      } else {
-        options.res.write(buf);
+      const batch = parsed.segments.slice(i, i + BATCH_SIZE);
+      const buffers = await Promise.all(batch.map((s) => fetchSegmentBytes(s)));
+
+      for (const buf of buffers) {
+        if (options.isAborted()) break;
+        if (transmuxer) {
+          transmuxer.push(new Uint8Array(buf));
+          transmuxer.flush();
+        } else {
+          options.res.write(buf);
+        }
       }
     }
+    if (transmuxer && !wroteInit && latestInit && !options.isAborted()) {
+      flushBufferedHeaderAndFragments();
+    }
+  } finally {
+    transmuxer?.dispose?.();
   }
 
   if (!options.isAborted()) {

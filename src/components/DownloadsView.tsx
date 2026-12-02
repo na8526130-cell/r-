@@ -2,11 +2,11 @@ import {
   CheckCircle2,
   Clock,
   Download,
-  ExternalLink,
   History,
   Loader2,
   Play,
   RefreshCw,
+  Share2,
   Trash2,
   X,
   XCircle,
@@ -20,10 +20,13 @@ interface DownloadsViewProps {
   history: DownloadHistoryItem[];
   readyFiles: Record<string, ReadyFileEntry>;
   savingStates: Record<string, SaveFileState>;
+  canShareFiles?: boolean;
   onCancel: (id: string) => void;
   onRetry: (item: DownloadHistoryItem) => void;
   onPlayHistory: (item: DownloadHistoryItem) => void;
   onSaveReadyFile: (readyFile: ReadyFileEntry) => void;
+  onDirectSaveReadyFile: (readyFile: ReadyFileEntry) => void;
+  onShareReadyFile?: (readyFile: ReadyFileEntry) => void;
   onRemoveHistory: (id: string) => void;
   onClearHistory: () => void;
 }
@@ -83,10 +86,13 @@ export function DownloadsView({
   history,
   readyFiles,
   savingStates,
+  canShareFiles = false,
   onCancel,
   onRetry,
   onPlayHistory,
   onSaveReadyFile,
+  onDirectSaveReadyFile,
+  onShareReadyFile,
   onRemoveHistory,
   onClearHistory,
 }: DownloadsViewProps) {
@@ -390,15 +396,26 @@ export function DownloadsView({
                             {savingState?.status === 'done' ? '保存済み' : '保存'}
                           </button>
                         )}
-                        <a
-                          href={readyFile.fileUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-950/30 px-2.5 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-900/40 transition-colors whitespace-nowrap shrink-0"
+                        <button
+                          type="button"
+                          disabled={savingState?.status === 'saving'}
+                          onClick={() => onDirectSaveReadyFile(readyFile)}
+                          className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-950/30 px-2.5 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-900/40 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
                         >
-                          <ExternalLink className="w-3 h-3" />
-                          別タブ保存
-                        </a>
+                          <Download className="w-3 h-3" />
+                          直接保存
+                        </button>
+                        {canShareFiles && onShareReadyFile && (
+                          <button
+                            type="button"
+                            disabled={savingState?.status === 'saving'}
+                            onClick={() => onShareReadyFile(readyFile)}
+                            className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-950/30 px-2.5 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-900/40 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+                          >
+                            <Share2 className="w-3 h-3" />
+                            共有保存
+                          </button>
+                        )}
                       </>
                     )}
 
