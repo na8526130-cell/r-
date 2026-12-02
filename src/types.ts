@@ -150,6 +150,7 @@ export type SiteId =
   | 'jable'
   | 'xszav'
   | 'twrank'
+  | 'stripchat'
   | 'momonga'
   | 'hitomi'
   | 'nukibooks'

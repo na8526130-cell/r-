@@ -171,6 +171,9 @@ export function MangaReader({
 
   const fetchPagesBatch = useCallback(
     async (urls: string[], referer: string, signal?: AbortSignal) => {
+      const collected: Array<{ url: string; base64: string }> = [];
+      let remainingUrls = urls;
+
       if (useCfEdgeMangaBase64) {
         const cfPagesUrl = buildCdnNukibooksUrl('/pages', normalizedNukibooksWorker);
         if (cfPagesUrl) {
@@ -196,17 +199,22 @@ export function MangaReader({
                 images?: Array<{ url: string; base64: string }>;
               };
               if (cfData.ok && Array.isArray(cfData.images)) {
-                return cfData.images.filter(
+                const valid = cfData.images.filter(
                   (img) => Boolean(img.base64) && SAFE_BASE64_IMAGE_RE.test(img.base64),
                 );
+                collected.push(...valid);
+                const got = new Set(valid.map((img) => img.url));
+                remainingUrls = urls.filter((u) => !got.has(u));
               }
             }
           } catch (err) {
             if (err instanceof DOMException && err.name === 'AbortError') throw err;
-            if (isCdnMode) return [];
           }
-          if (isCdnMode) return [];
         }
+      }
+
+      if (remainingUrls.length === 0) {
+        return collected;
       }
 
       const init: RequestInit = {
@@ -215,27 +223,31 @@ export function MangaReader({
           'Content-Type': 'application/json',
           ...buildHeaders(),
         },
-        body: JSON.stringify({ urls, referer }),
+        body: JSON.stringify({ urls: remainingUrls, referer }),
         signal,
       };
       let res = await apiFetch('/api/manga/pages', init, apiBaseUrl);
       if (res.status === 404 && apiBaseUrl.trim() && !isGasRuntime(apiBaseUrl)) {
         res = await fetch('/api/manga/pages', init);
       }
-      if (!res.ok) return [];
-      const data = (await res.json()) as {
-        ok?: boolean;
-        images?: Array<{ url: string; base64: string }>;
-      };
-      if (!data.ok || !Array.isArray(data.images)) return [];
-      return data.images.filter(
-        (img) => Boolean(img.base64) && SAFE_BASE64_IMAGE_RE.test(img.base64),
-      );
+      if (res.ok) {
+        const data = (await res.json()) as {
+          ok?: boolean;
+          images?: Array<{ url: string; base64: string }>;
+        };
+        if (data.ok && Array.isArray(data.images)) {
+          collected.push(
+            ...data.images.filter(
+              (img) => Boolean(img.base64) && SAFE_BASE64_IMAGE_RE.test(img.base64),
+            ),
+          );
+        }
+      }
+      return collected;
     },
     [
       apiBaseUrl,
       buildHeaders,
-      isCdnMode,
       normalizedNukibooksWorker,
       useCfEdgeMangaBase64,
     ],

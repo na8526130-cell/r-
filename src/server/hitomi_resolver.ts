@@ -132,14 +132,10 @@ export function buildHitomiPageUrl(file: HitomiFileEntry, gg: HitomiGg): string 
   const s = ggS(file.hash);
   const b = gg.b.endsWith('/') ? gg.b : `${gg.b}/`;
 
-  if (file.haswebp) {
-    return `https://w${1 + o}.gold-usergeneratedcontent.net/${b}${s}/${file.hash}.webp`;
-  }
-  if (file.hasavif) {
+  if (file.haswebp === 0 && file.hasavif) {
     return `https://a${1 + o}.gold-usergeneratedcontent.net/${b}${s}/${file.hash}.avif`;
   }
-  const ext = (file.name.split('.').pop() || 'jpg').toLowerCase();
-  return `https://${String.fromCharCode(97 + o)}a.gold-usergeneratedcontent.net/images/${b}${s}/${file.hash}.${ext}`;
+  return `https://w${1 + o}.gold-usergeneratedcontent.net/${b}${s}/${file.hash}.webp`;
 }
 
 function parseInt32ArrayBigEndian(buf: Buffer): number[] {

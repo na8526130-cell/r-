@@ -96,6 +96,12 @@ import {
   getOkazuPostFromStore,
   listOkazuPostsFromStore,
 } from './okazu_store.ts';
+import {
+  browseStripchat,
+  fetchStripchatDetail,
+  preprocessStripchatM3u8,
+  streamStripchatLiveMp4,
+} from './stripchat_resolver.ts';
 
 const DEFAULT_PASSWORD_HASH =
   'pbkdf2$10000$0f7087c41865c3fd0a1f2cc71db094c8$e36f11398ad5e3153e16e6e6d0485cf3c4c37a93f7d612c64afe8a992058a02a';
@@ -280,6 +286,13 @@ function applyStreamHostHeaders(
     ) {
       headers.Referer = 'https://sadie-shop.site/';
       headers.Origin = 'https://sadie-shop.site';
+    } else if (
+      targetHost.includes('doppiocdn.') ||
+      targetHost.includes('stripchat.') ||
+      targetHost.includes('strpst.com')
+    ) {
+      headers.Referer = 'https://stripchat.com/';
+      headers.Origin = 'https://stripchat.com';
     }
   } catch {
     // ignore malformed URL
@@ -311,16 +324,21 @@ async function resolvePornhubDetailWithFallback(
   opts: FetchPageOptions,
 ) {
   let detail = parsePornhubDetailFromHtml(initialHtml, finalUrl);
-  for (let attempt = 0; attempt < 6; attempt++) {
+  for (let attempt = 0; attempt < 8; attempt++) {
     const primary = detail.streams[0];
     if (!primary) break;
     if (!primary.url.includes('hv-h.phncdn.com')) break;
     const probe = await bridgeFetchBinary(
       primary.url,
-      { 'User-Agent': opts.userAgent?.trim() || DEFAULT_USER_AGENT, Accept: '*/*' },
+      {
+        'User-Agent': opts.userAgent?.trim() || DEFAULT_USER_AGENT,
+        Referer: 'https://jp.pornhub.com/',
+        Accept: '*/*',
+      },
       { timeoutSec: 6, maxBytes: 512 * 1024 },
     );
     if (probe.ok) break;
+    if (attempt === 7) break;
     const retryRes = await fetchTargetPage(targetUrl, opts);
     if (!retryRes.ok) break;
     detail = parsePornhubDetailFromHtml(retryRes.html, retryRes.finalUrl);
@@ -555,7 +573,9 @@ function rewriteM3u8Manifest(
     }
   };
 
-  return manifestText
+  const normalizedManifest = preprocessStripchatM3u8(manifestText, baseUrl);
+
+  return normalizedManifest
     .split(/\r?\n/)
     .map((line) => {
       const trimmed = line.trim();
@@ -765,9 +785,7 @@ export function createApiApp(): express.Express {
             if (avRes.ok) {
               const parsedAv = parse123avListFromHtml(avRes.html, page);
               if (parsedAv.videos.length > 0) {
-                const videos = cdnMode
-                  ? parsedAv.videos
-                  : await attachBase64Thumbnails(parsedAv.videos, 8, 'https://123av.com/');
+                const videos = await attachBase64Thumbnails(parsedAv.videos, 8, 'https://123av.com/');
                 return {
                   ok: true,
                   payload: {
@@ -788,9 +806,11 @@ export function createApiApp(): express.Express {
               sort,
             });
             if (recombeeGenre.videos.length > 0) {
-              const videos = cdnMode
-                ? recombeeGenre.videos
-                : await attachBase64Thumbnails(recombeeGenre.videos, 8, 'https://njavtv.com/');
+              const videos = await attachBase64Thumbnails(
+                recombeeGenre.videos,
+                8,
+                'https://njavtv.com/',
+              );
               return {
                 ok: true,
                 payload: {
@@ -816,9 +836,7 @@ export function createApiApp(): express.Express {
           }
 
           const parsed = parseVideosFromHtml(result.html, page);
-          const videos = cdnMode
-            ? parsed.videos
-            : await attachBase64Thumbnails(parsed.videos, 8, 'https://njavtv.com/');
+          const videos = await attachBase64Thumbnails(parsed.videos, 8, 'https://njavtv.com/');
           return {
             ok: true,
             skipCache: videos.length === 0,
@@ -873,9 +891,7 @@ export function createApiApp(): express.Express {
             const result = await fetchTargetPage(target.toString(), opts);
             if (result.ok) {
               const parsed = parseVideosFromHtml(result.html, page);
-              const videos = cdnMode
-                ? parsed.videos
-                : await attachBase64Thumbnails(parsed.videos, 8, 'https://njavtv.com/');
+              const videos = await attachBase64Thumbnails(parsed.videos, 8, 'https://njavtv.com/');
               return {
                 ok: true,
                 payload: {
@@ -895,9 +911,11 @@ export function createApiApp(): express.Express {
             sort,
           });
           if (recombeeSearch.videos.length > 0) {
-            const videos = cdnMode
-              ? recombeeSearch.videos
-              : await attachBase64Thumbnails(recombeeSearch.videos, 8, 'https://missav.ws/');
+            const videos = await attachBase64Thumbnails(
+              recombeeSearch.videos,
+              8,
+              'https://missav.ws/',
+            );
             return {
               ok: true,
               payload: {
@@ -920,9 +938,7 @@ export function createApiApp(): express.Express {
           if (avRes.ok) {
             const parsedAv = parse123avListFromHtml(avRes.html, page);
             if (parsedAv.videos.length > 0) {
-              const videos = cdnMode
-                ? parsedAv.videos
-                : await attachBase64Thumbnails(parsedAv.videos, 8, 'https://123av.com/');
+              const videos = await attachBase64Thumbnails(parsedAv.videos, 8, 'https://123av.com/');
               return {
                 ok: true,
                 payload: {
@@ -947,9 +963,11 @@ export function createApiApp(): express.Express {
           });
           if (javggRes.ok) {
             const parsedJavgg = parseJavggListFromHtml(javggRes.html, page);
-            const videos = cdnMode
-              ? parsedJavgg.videos
-              : await attachBase64Thumbnails(parsedJavgg.videos, 8, 'https://javgg.net/');
+            const videos = await attachBase64Thumbnails(
+              parsedJavgg.videos,
+              8,
+              'https://javgg.net/',
+            );
             return {
               ok: true,
               payload: {
@@ -1038,9 +1056,7 @@ export function createApiApp(): express.Express {
             if (result.ok) {
               const genres = parseGenresFromHtml(result.html, 'https://missav.ws');
               const parsed = parseVideosFromHtml(result.html, page, 'https://missav.ws');
-              const videos = cdnMode
-                ? parsed.videos
-                : await attachBase64Thumbnails(parsed.videos, 8, 'https://missav.ws/');
+              const videos = await attachBase64Thumbnails(parsed.videos, 8, 'https://missav.ws/');
               return {
                 ok: true,
                 skipCache: videos.length === 0 && !q,
@@ -1063,9 +1079,11 @@ export function createApiApp(): express.Express {
             page,
             sort,
           });
-          const videos = cdnMode
-            ? recombeeData.videos
-            : await attachBase64Thumbnails(recombeeData.videos, 8, 'https://missav.ws/');
+          const videos = await attachBase64Thumbnails(
+            recombeeData.videos,
+            8,
+            'https://missav.ws/',
+          );
 
           return {
             ok: true,
@@ -1140,9 +1158,7 @@ export function createApiApp(): express.Express {
           }
 
           const parsed = parseTwrankListFromHtml(result.html, page);
-          const videos = cdnMode
-            ? parsed.videos
-            : await attachBase64Thumbnails(parsed.videos, 8, 'https://twrank.net/');
+          const videos = await attachBase64Thumbnails(parsed.videos, 8, 'https://twrank.net/');
           return {
             ok: true,
             skipCache: videos.length === 0,
@@ -1158,6 +1174,55 @@ export function createApiApp(): express.Express {
       res.status(400).json({
         ok: false,
         error: err instanceof Error ? err.message : 'twrank.net の取得に失敗しました',
+      });
+    }
+  });
+
+  // 2.5 Stripchat (stripchat.app)
+  app.get('/api/sites/stripchat/list', async (req: Request, res: Response) => {
+    try {
+      const category = String(req.query.category ?? 'girls').trim().toLowerCase() || 'girls';
+      const q = String(req.query.q ?? '').trim();
+      const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+      const cdnMode = isCdnModeRequest(req);
+
+      await respondWithSiteCache(
+        req,
+        res,
+        {
+          cacheKey: `stripchat:cat=${category}:q=${q}:p${page}${cdnMode ? ':cdn=1' : ''}`,
+          ttlMs: 90 * 1000,
+          staleGraceMs: 5 * 60 * 1000,
+          defaultError: 'stripchat.app の取得に失敗しました',
+        },
+        async () => {
+          const opts = readFetcherOptions(req);
+          const parsed = await browseStripchat({
+            category,
+            q,
+            page,
+            ua: opts.userAgent,
+          });
+          const videos = await attachBase64Thumbnails(
+            parsed.videos,
+            8,
+            'https://stripchat.com/',
+          );
+          return {
+            ok: true,
+            skipCache: videos.length === 0 && !q,
+            payload: {
+              ok: true,
+              videos,
+              pagination: parsed.pagination,
+            },
+          };
+        },
+      );
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'stripchat.app の取得に失敗しました',
       });
     }
   });
@@ -1215,9 +1280,7 @@ export function createApiApp(): express.Express {
           }
 
           const parsed = parsePornhubListFromHtml(result.html, page);
-          const videos = cdnMode
-            ? parsed.videos
-            : await attachBase64Thumbnails(parsed.videos, 8, 'https://jp.pornhub.com/');
+          const videos = await attachBase64Thumbnails(parsed.videos, 8, 'https://jp.pornhub.com/');
           return {
             ok: true,
             skipCache: videos.length === 0 && !q,
@@ -1295,9 +1358,7 @@ export function createApiApp(): express.Express {
           }
 
           const parsed = parseMomongaListFromHtml(result.html, page);
-          const items = cdnMode
-            ? parsed.items
-            : await attachBase64Thumbnails(parsed.items, 8, 'https://momon-ga.com/');
+          const items = await attachBase64Thumbnails(parsed.items, 8, 'https://momon-ga.com/');
           return {
             ok: true,
             skipCache: items.length === 0 && !q,
@@ -1319,7 +1380,9 @@ export function createApiApp(): express.Express {
 
   app.get('/api/sites/momon-ga/detail', async (req: Request, res: Response) => {
     try {
-      const rawUrl = String(req.query.url ?? '').trim();
+      const rawUrl = String(req.query.url ?? '')
+        .trim()
+        .replace(/^http:\/\/((?:www\.)?momon-ga\.com(?:\/|$))/i, 'https://$1');
       const cdnMode = isCdnModeRequest(req);
       if (!rawUrl) {
         res.status(400).json({ ok: false, error: '漫画ページの URL を指定してください' });
@@ -1446,9 +1509,7 @@ export function createApiApp(): express.Express {
           }
 
           const parsed = parsePashalismListFromHtml(result.html, page);
-          const items = cdnMode
-            ? parsed.items
-            : await attachBase64Thumbnails(parsed.items, 8, 'https://pashalism.com/');
+          const items = await attachBase64Thumbnails(parsed.items, 8, 'https://pashalism.com/');
           return {
             ok: true,
             skipCache: items.length === 0 && !q,
@@ -1590,12 +1651,10 @@ export function createApiApp(): express.Express {
           }
 
           const parsed = parseEropuruPageFromHtml(result.html, result.finalUrl, page);
-          const [collections, items] = cdnMode
-            ? [parsed.collections.slice(0, 36), parsed.items]
-            : await Promise.all([
-                attachBase64Thumbnails(parsed.collections.slice(0, 36), 8, 'https://www.eropuru.com/'),
-                attachBase64Thumbnails(parsed.items, 8, 'https://www.eropuru.com/'),
-              ]);
+          const [collections, items] = await Promise.all([
+            attachBase64Thumbnails(parsed.collections.slice(0, 36), 8, 'https://www.eropuru.com/'),
+            attachBase64Thumbnails(parsed.items, 8, 'https://www.eropuru.com/'),
+          ]);
 
           return {
             ok: true,
@@ -1722,9 +1781,7 @@ export function createApiApp(): express.Express {
           );
 
         const parsed = await browseHitomi({ category, q, page }, bridgeFetchText, hitomiBinary);
-        const items = cdnMode
-          ? parsed.items
-          : await attachBase64Thumbnails(parsed.items, 8, HITOMI_REFERER);
+        const items = await attachBase64Thumbnails(parsed.items, 8, HITOMI_REFERER);
         return {
           ok: true,
           skipCache: items.length === 0 && !q,
@@ -1807,6 +1864,61 @@ export function createApiApp(): express.Express {
         targetUrl = u.toString();
       }
 
+      const fetchNukibooksImagesWithWorker = async (
+        urls: string[],
+        workerBase: string,
+        concurrency: number,
+      ): Promise<Map<string, string>> => {
+        const resultMap = new Map<string, string>();
+        const cleanUrls = Array.from(new Set(urls.map((u) => u.trim()).filter(Boolean)));
+        if (cleanUrls.length === 0) return resultMap;
+
+        if (workerBase) {
+          for (let i = 0; i < cleanUrls.length; i += 12) {
+            const batch = cleanUrls.slice(i, i + 12);
+            try {
+              const workerRes = await fetch(`${workerBase}/api/cf/nukibooks/pages`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...buildWorkerForwardHeaders(req),
+                },
+                body: JSON.stringify({ urls: batch, referer: 'https://nukibooks.com/' }),
+                signal: AbortSignal.timeout(15000),
+              });
+              const workerJson = (await workerRes.json()) as {
+                ok?: boolean;
+                images?: Array<{ url?: string; base64?: string }>;
+              };
+              if (workerRes.ok && workerJson?.ok && Array.isArray(workerJson.images)) {
+                for (const img of workerJson.images) {
+                  if (img.url && img.base64 && img.base64.startsWith('data:image/')) {
+                    resultMap.set(img.url, img.base64);
+                  }
+                }
+              }
+            } catch {
+              // Fall back to origin batch fetch below for missed images
+            }
+          }
+        }
+
+        const missing = cleanUrls.filter((u) => !resultMap.has(u));
+        if (missing.length > 0) {
+          const fallbackImages = await fetchImagesAsBase64Batch(
+            missing,
+            'https://nukibooks.com/',
+            concurrency,
+          );
+          for (const img of fallbackImages) {
+            if (img.url && img.base64) {
+              resultMap.set(img.url, img.base64);
+            }
+          }
+        }
+        return resultMap;
+      };
+
       const workerBase = resolveNukibooksWorkerBase();
       if (workerBase) {
         try {
@@ -1820,16 +1932,16 @@ export function createApiApp(): express.Express {
             {
               method: 'GET',
               headers: buildWorkerForwardHeaders(req),
-              signal: AbortSignal.timeout(20000),
+              signal: AbortSignal.timeout(15000),
             },
           );
           const workerJson = (await workerRes.json()) as Record<string, unknown>;
-          if (workerRes.ok && typeof workerJson?.ok === 'boolean') {
+          if (workerRes.ok && workerJson?.ok === true && Array.isArray(workerJson.items)) {
             res.json(workerJson);
             return;
           }
         } catch {
-          // Fall back to direct origin fetch if worker is unreachable
+          // Fall back to direct origin fetch if worker is unreachable or CF-blocked
         }
       }
 
@@ -1863,9 +1975,12 @@ export function createApiApp(): express.Express {
           }
 
           const parsed = parseNukibooksListFromHtml(result.html, page);
-          const items = cdnMode
-            ? parsed.items
-            : await attachBase64Thumbnails(parsed.items, 10, 'https://nukibooks.com/');
+          const thumbUrls = parsed.items.map((item) => item.thumbnail).filter(Boolean);
+          const thumbMap = await fetchNukibooksImagesWithWorker(thumbUrls, workerBase, 10);
+          const items = parsed.items.map((item) => ({
+            ...item,
+            thumbnail: item.thumbnail ? (thumbMap.get(item.thumbnail) ?? '') : '',
+          }));
 
           return {
             ok: true,
@@ -1913,16 +2028,16 @@ export function createApiApp(): express.Express {
             {
               method: 'GET',
               headers: buildWorkerForwardHeaders(req),
-              signal: AbortSignal.timeout(25000),
+              signal: AbortSignal.timeout(18000),
             },
           );
           const workerJson = (await workerRes.json()) as Record<string, unknown>;
-          if (workerRes.ok && typeof workerJson?.ok === 'boolean') {
+          if (workerRes.ok && workerJson?.ok === true && workerJson.manga) {
             res.json(workerJson);
             return;
           }
         } catch {
-          // Fall back to direct origin fetch if worker is unreachable
+          // Fall back to direct origin fetch if worker is unreachable or CF-blocked
         }
       }
 
@@ -1956,13 +2071,47 @@ export function createApiApp(): express.Express {
           }
 
           const detail = parseNukibooksDetailFromHtml(result.html, result.finalUrl);
-          const initialImages = cdnMode
-            ? []
-            : await fetchImagesAsBase64Batch(
-                detail.pageUrls.slice(0, 18),
-                'https://nukibooks.com/',
-                8,
-              );
+          let initialImages: Array<{ url: string; base64: string }> = [];
+          if (!cdnMode) {
+            const firstTargets = detail.pageUrls.slice(0, 18);
+            const workerImages: Array<{ url: string; base64: string }> = [];
+            if (workerBase) {
+              for (let i = 0; i < firstTargets.length; i += 12) {
+                const batch = firstTargets.slice(i, i + 12);
+                try {
+                  const wRes = await fetch(`${workerBase}/api/cf/nukibooks/pages`, {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      ...buildWorkerForwardHeaders(req),
+                    },
+                    body: JSON.stringify({ urls: batch, referer: 'https://nukibooks.com/' }),
+                    signal: AbortSignal.timeout(15000),
+                  });
+                  const wJson = (await wRes.json()) as {
+                    ok?: boolean;
+                    images?: Array<{ url?: string; base64?: string }>;
+                  };
+                  if (wRes.ok && wJson?.ok && Array.isArray(wJson.images)) {
+                    for (const img of wJson.images) {
+                      if (img.url && img.base64) {
+                        workerImages.push({ url: img.url, base64: img.base64 });
+                      }
+                    }
+                  }
+                } catch {
+                  // Ignore and fallback below
+                }
+              }
+            }
+            const gotSet = new Set(workerImages.map((img) => img.url));
+            const missed = firstTargets.filter((u) => !gotSet.has(u));
+            const fallbackImgs =
+              missed.length > 0
+                ? await fetchImagesAsBase64Batch(missed, 'https://nukibooks.com/', 8)
+                : [];
+            initialImages = [...workerImages, ...fallbackImgs];
+          }
 
           return {
             ok: true,
@@ -2009,12 +2158,14 @@ export function createApiApp(): express.Express {
           includeGenres ? fetchMangarawGenres().catch(() => undefined) : Promise.resolve(undefined),
         ]);
 
+        const items = await attachBase64Thumbnails(result.items, 8, 'https://mangaraw.co.uk/');
+
         return {
           ok: true,
-          skipCache: result.items.length === 0 && !q,
+          skipCache: items.length === 0 && !q,
           payload: {
             ok: true,
-            items: result.items,
+            items,
             pagination: result.pagination,
             ...(genres ? { genres } : {}),
           },
@@ -2034,13 +2185,17 @@ export function createApiApp(): express.Express {
       req,
       res,
       {
-        cacheKey: `mangaraw:manga:${id}`,
+        cacheKey: `mangaraw:manga:${id}:b64`,
         ttlMs: 10 * 60 * 1000,
         staleGraceMs: 60 * 60 * 1000,
         defaultError: 'MangaRaw 作品情報の取得に失敗しました',
       },
       async () => {
         const manga = await fetchMangarawMangaInfo(id);
+        if (manga.thumbnail) {
+          const b64 = await fetchImageAsBase64(manga.thumbnail, 'https://mangaraw.co.uk/');
+          if (b64) manga.thumbnail = b64;
+        }
         return { ok: true, payload: { ok: true, manga } };
       },
     );
@@ -2127,9 +2282,7 @@ export function createApiApp(): express.Express {
           }
 
           const parsed = parseXvideosListFromHtml(result.html, page);
-          const videos = cdnMode
-            ? parsed.videos
-            : await attachBase64Thumbnails(parsed.videos, 8, 'https://www.xvideos.com/');
+          const videos = await attachBase64Thumbnails(parsed.videos, 8, 'https://www.xvideos.com/');
           return {
             ok: true,
             skipCache: videos.length === 0 && !q,
@@ -2188,9 +2341,7 @@ export function createApiApp(): express.Express {
             });
             if (result.ok) {
               const parsed = parseJableListFromHtml(result.html, page);
-              const videos = cdnMode
-                ? parsed.videos
-                : await attachBase64Thumbnails(parsed.videos, 8, 'https://jable.tv/');
+              const videos = await attachBase64Thumbnails(parsed.videos, 8, 'https://jable.tv/');
               return {
                 ok: true,
                 skipCache: videos.length === 0 && !q,
@@ -2217,9 +2368,7 @@ export function createApiApp(): express.Express {
                     v.code.toLowerCase().includes(q.toLowerCase()),
                 )
               : parsedRss.videos;
-            const videos = cdnMode
-              ? filtered
-              : await attachBase64Thumbnails(filtered, 8, 'https://jable.tv/');
+            const videos = await attachBase64Thumbnails(filtered, 8, 'https://jable.tv/');
             return {
               ok: true,
               skipCache: videos.length === 0 && !q,
@@ -2289,9 +2438,7 @@ export function createApiApp(): express.Express {
           if (directRes.ok) {
             const parsed = parseXszavListFromHtml(directRes.html, page);
             if (parsed.videos.length > 0) {
-              const videos = cdnMode
-                ? parsed.videos
-                : await attachBase64Thumbnails(parsed.videos, 8, 'https://jp.xsz-av.com/');
+              const videos = await attachBase64Thumbnails(parsed.videos, 8, 'https://jp.xsz-av.com/');
               return {
                 ok: true,
                 payload: {
@@ -2313,9 +2460,7 @@ export function createApiApp(): express.Express {
           });
           if (avRes.ok) {
             const parsedAv = parse123avListFromHtml(avRes.html, page);
-            const videos = cdnMode
-              ? parsedAv.videos
-              : await attachBase64Thumbnails(parsedAv.videos, 8, 'https://123av.com/');
+            const videos = await attachBase64Thumbnails(parsedAv.videos, 8, 'https://123av.com/');
             return {
               ok: true,
               skipCache: videos.length === 0 && !q,
@@ -2400,20 +2545,13 @@ export function createApiApp(): express.Express {
           }
 
           const parsed = parseHkenListFromHtml(result.html, page);
-          if (!cdnMode) {
-            for (const item of parsed.items) {
-              if (item.thumbnail) {
-                const b64 = await fetchImageAsBase64(item.thumbnail, 'https://www.h-ken.net/');
-                if (b64) item.thumbnail = b64;
-              }
-            }
-          }
+          const items = await attachBase64Thumbnails(parsed.items, 8, 'https://www.h-ken.net/');
           return {
             ok: true,
-            skipCache: parsed.items.length === 0 && !q,
+            skipCache: items.length === 0 && !q,
             payload: {
               ok: true,
-              items: parsed.items,
+              items,
               pagination: parsed.pagination,
             },
           };
@@ -2574,21 +2712,14 @@ export function createApiApp(): express.Express {
           }
 
           const parsed = parseMinhListFromHtml(result.html, page);
-          if (!cdnMode) {
-            for (const item of parsed.items) {
-              if (item.thumbnail) {
-                const b64 = await fetchImageAsBase64(item.thumbnail, 'https://min-h.com/');
-                if (b64) item.thumbnail = b64;
-              }
-            }
-          }
+          const items = await attachBase64Thumbnails(parsed.items, 8, 'https://min-h.com/');
 
           return {
             ok: true,
-            skipCache: parsed.items.length === 0 && !q,
+            skipCache: items.length === 0 && !q,
             payload: {
               ok: true,
-              items: parsed.items,
+              items,
               pagination: parsed.pagination,
             },
           };
@@ -2745,19 +2876,27 @@ export function createApiApp(): express.Express {
         });
         targetUrl = validated.toString();
       } else if (rawSlug) {
-        const slug = sanitizeSlug(rawSlug);
-        if (site === 'missav') {
-          targetUrl = `https://missav.ws/ja/${encodeURIComponent(slug)}`;
-        } else if (site === 'jable') {
-          targetUrl = `https://jable.tv/videos/${encodeURIComponent(slug)}/`;
-        } else if (site === 'xvideos') {
-          targetUrl = `https://www.xvideos.com/video.${encodeURIComponent(slug)}/video`;
-        } else if (site === 'twrank') {
-          targetUrl = `https://twrank.net/videos/${encodeURIComponent(slug)}`;
-        } else if (site === 'pornhub') {
-          targetUrl = `https://jp.pornhub.com/view_video.php?viewkey=${encodeURIComponent(slug)}`;
+        if (site === 'stripchat') {
+          if (!/^[a-zA-Z0-9_.-]{1,80}$/.test(rawSlug)) {
+            res.status(400).json({ ok: false, error: '有効なモデル名を指定してください' });
+            return;
+          }
+          targetUrl = `https://stripchat.com/${encodeURIComponent(rawSlug)}`;
         } else {
-          targetUrl = `https://njavtv.com/ja/${encodeURIComponent(slug)}`;
+          const slug = sanitizeSlug(rawSlug);
+          if (site === 'missav') {
+            targetUrl = `https://missav.ws/ja/${encodeURIComponent(slug)}`;
+          } else if (site === 'jable') {
+            targetUrl = `https://jable.tv/videos/${encodeURIComponent(slug)}/`;
+          } else if (site === 'xvideos') {
+            targetUrl = `https://www.xvideos.com/video.${encodeURIComponent(slug)}/video`;
+          } else if (site === 'twrank') {
+            targetUrl = `https://twrank.net/videos/${encodeURIComponent(slug)}`;
+          } else if (site === 'pornhub') {
+            targetUrl = `https://jp.pornhub.com/view_video.php?viewkey=${encodeURIComponent(slug)}`;
+          } else {
+            targetUrl = `https://njavtv.com/ja/${encodeURIComponent(slug)}`;
+          }
         }
       } else {
         res.status(400).json({ ok: false, error: 'slug または url を指定してください' });
@@ -2786,6 +2925,28 @@ export function createApiApp(): express.Express {
           defaultError: '動画ページの解析に失敗しました',
         },
         async () => {
+          const isStripchatTarget = site === 'stripchat' || targetUrl.includes('stripchat.');
+          if (isStripchatTarget) {
+            const detail = await fetchStripchatDetail({
+              slug: rawSlug || undefined,
+              url: targetUrl,
+              ua: opts.userAgent,
+            });
+            if (detail.poster) {
+              const posterB64 = await fetchImageAsBase64(detail.poster, 'https://stripchat.com/');
+              if (posterB64) detail.poster = posterB64;
+            }
+            return {
+              ok: true,
+              skipCache: detail.streams.length === 0,
+              payload: {
+                ok: true,
+                viaFlareSolverr: false,
+                video: detail,
+              },
+            };
+          }
+
           const isMissavTarget = site === 'missav' || targetUrl.includes('missav.');
           const isNjavTarget = site === 'njavtv' || targetUrl.includes('njavtv.');
           const isJableTarget = site === 'jable' || targetUrl.includes('jable.tv');
@@ -2846,7 +3007,7 @@ export function createApiApp(): express.Express {
                   mirrorDetail?.poster ||
                   javggRes.detailFromJavgg.poster ||
                   '';
-                if (!cdnMode && poster) {
+                if (poster) {
                   const posterRef = poster.includes('123av.')
                     ? 'https://123av.com/'
                     : 'https://missav.ws/';
@@ -2942,7 +3103,7 @@ export function createApiApp(): express.Express {
             if (finalHost.includes('missav')) imgReferer = 'https://missav.ws/';
           }
 
-          if (!cdnMode && detail.poster) {
+          if (detail.poster) {
             const posterB64 = await fetchImageAsBase64(detail.poster, imgReferer);
             if (posterB64) detail.poster = posterB64;
           }
@@ -3080,6 +3241,38 @@ export function createApiApp(): express.Express {
 
   app.get('/api/hls-proxy', handleHlsOrMediaProxy);
   app.get('/api/cdn/media/:filename', handleHlsOrMediaProxy);
+
+  // Stripchat progressive fragmented MP4 live stream for native HTML5 <video>
+  app.get('/api/cdn/stripchat-live/:streamName.mp4', async (req: Request, res: Response) => {
+    let aborted = false;
+    req.on('close', () => {
+      aborted = true;
+    });
+    res.on('close', () => {
+      aborted = true;
+    });
+
+    try {
+      const streamName = String(req.params.streamName ?? '').trim();
+      if (!/^[a-zA-Z0-9_-]{1,64}$/.test(streamName)) {
+        res.status(400).send('Invalid stream name');
+        return;
+      }
+      const ua = req.header('x-custom-ua') || DEFAULT_USER_AGENT;
+      await streamStripchatLiveMp4({
+        streamName,
+        ua,
+        res,
+        isAborted: () => aborted || res.writableEnded,
+      });
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(400).send(err instanceof Error ? err.message : 'Stripchat live stream error');
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  });
 
   // Inspect HLS master playlist variants for quality-selectable downloads
   app.get('/api/hls-variants', async (req: Request, res: Response) => {
@@ -3404,6 +3597,8 @@ export function createApiApp(): express.Express {
         else if (h.includes('missav')) referer = 'https://missav.ws/';
         else if (h.includes('mangaraw') || h.includes('mangarw') || h.includes('mangabuzz'))
           referer = 'https://mangaraw.co.uk/';
+        else if (h.includes('doppiocdn.') || h.includes('stripchat.') || h.includes('strpst.com'))
+          referer = 'https://stripchat.com/';
       }
 
       type ProxyFetchResult =

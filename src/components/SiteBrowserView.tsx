@@ -191,6 +191,19 @@ const TWRANK_PERIODS = [
   { value: 'new', label: '新着動画' },
 ];
 
+const STRIPCHAT_CATEGORIES = [
+  { value: 'girls', label: '女性' },
+  { value: 'japanese', label: '日本語' },
+  { value: 'asian', label: 'アジア' },
+  { value: 'couples', label: 'カップル' },
+  { value: 'trans', label: 'トランス' },
+  { value: 'men', label: '男性' },
+  { value: 'teen', label: '18-21' },
+  { value: 'milf', label: '人妻・熟女' },
+  { value: 'vr', label: 'VR' },
+  { value: 'new', label: '新着' },
+];
+
 const MOMONGA_CATEGORIES = [
   { value: 'chin', label: '作家: chin' },
   { value: 'fanzine', label: '同人誌' },
@@ -285,6 +298,7 @@ const SITE_TABS: Array<{ id: SiteId; label: string }> = [
   { id: 'jable', label: 'Jable.tv' },
   { id: 'xszav', label: 'XSZ-AV' },
   { id: 'twrank', label: 'Twrank' },
+  { id: 'stripchat', label: 'Stripchat' },
   { id: 'momonga', label: 'momon-ga' },
   { id: 'hitomi', label: 'Hitomi.la' },
   { id: 'nukibooks', label: 'NukiBooks' },
@@ -340,6 +354,13 @@ interface SiteBrowserViewProps {
   twrankPagination: PaginationInfo;
   loadingTwrank: boolean;
   onLoadTwrank: (period: string, page?: number, refresh?: boolean) => void;
+  // Stripchat
+  stripchatCategory: string;
+  stripchatQuery: string;
+  stripchatVideos: VideoCardItem[];
+  stripchatPagination: PaginationInfo;
+  loadingStripchat: boolean;
+  onLoadStripchat: (opts: { category?: string; q?: string; page?: number; refresh?: boolean }) => void;
   // Pornhub
   pornhubSort: string;
   pornhubQuery: string;
@@ -490,6 +511,12 @@ export function SiteBrowserView({
   twrankPagination,
   loadingTwrank,
   onLoadTwrank,
+  stripchatCategory,
+  stripchatQuery,
+  stripchatVideos,
+  stripchatPagination,
+  loadingStripchat,
+  onLoadStripchat,
   pornhubSort,
   pornhubQuery,
   pornhubVideos,
@@ -588,6 +615,7 @@ export function SiteBrowserView({
     (activeSite === 'jable' && !loadingJable && jableVideos.length === 0) ||
     (activeSite === 'xszav' && !loadingXszav && xszavVideos.length === 0) ||
     (activeSite === 'twrank' && !loadingTwrank && twrankVideos.length === 0) ||
+    (activeSite === 'stripchat' && !loadingStripchat && stripchatVideos.length === 0) ||
     (activeSite === 'pornhub' && !loadingPornhub && pornhubVideos.length === 0) ||
     (activeSite === 'momonga' && !loadingMomonga && momongaItems.length === 0) ||
     (activeSite === 'hitomi' && !loadingHitomi && hitomiItems.length === 0) ||
@@ -638,6 +666,7 @@ export function SiteBrowserView({
     else if (activeSite === 'xvideos') setSearchDraft(xvideosQuery);
     else if (activeSite === 'jable') setSearchDraft(jableQuery);
     else if (activeSite === 'xszav') setSearchDraft(xszavQuery);
+    else if (activeSite === 'stripchat') setSearchDraft(stripchatQuery);
     else if (activeSite === 'pornhub') setSearchDraft(pornhubQuery);
     else if (activeSite === 'momonga') setSearchDraft(momongaQuery);
     else if (activeSite === 'hitomi') setSearchDraft(hitomiQuery);
@@ -654,6 +683,7 @@ export function SiteBrowserView({
     xvideosQuery,
     jableQuery,
     xszavQuery,
+    stripchatQuery,
     pornhubQuery,
     momongaQuery,
     hitomiQuery,
@@ -678,6 +708,8 @@ export function SiteBrowserView({
       onLoadJable({ q, page: 1 });
     } else if (activeSite === 'xszav') {
       onLoadXszav({ q, page: 1 });
+    } else if (activeSite === 'stripchat') {
+      onLoadStripchat({ category: stripchatCategory, q, page: 1 });
     } else if (activeSite === 'pornhub') {
       onLoadPornhub({ q, sort: pornhubSort, page: 1 });
     } else if (activeSite === 'momonga') {
@@ -956,7 +988,9 @@ export function SiteBrowserView({
                             ? 'ぱしゃりずむを検索...'
                             : activeSite === 'hken' || activeSite === 'minh'
                               ? '小説・体験談を検索...'
-                              : '動画を検索（キーワード・品番）...'
+                              : activeSite === 'stripchat'
+                                ? '配信者名・キーワードを検索...'
+                                : '動画を検索（キーワード・品番）...'
                 }
                 className="w-56 sm:w-64 rounded-lg border border-zinc-800 bg-[#111520] pl-9 pr-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
               />
@@ -1307,6 +1341,90 @@ export function SiteBrowserView({
             twrankPagination,
             (nextPage) => onLoadTwrank(twrankPeriod, nextPage),
             '動画ランキングを取得できませんでした。',
+          )}
+        </div>
+      )}
+
+      {/* STRIPCHAT LIVE VIEW */}
+      {activeSite === 'stripchat' && (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2.5">
+                {stripchatQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchDraft('');
+                      onLoadStripchat({ category: stripchatCategory, q: '', page: 1 });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#111520] px-2.5 py-1 text-xs text-zinc-300 hover:text-white hover:bg-zinc-800 transition-colors whitespace-nowrap"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    配信一覧へ戻る
+                  </button>
+                )}
+                <h1 className="text-xl font-bold text-white">
+                  Stripchat · ライブ配信
+                  {stripchatQuery ? ` · 検索: ${stripchatQuery}` : ''}
+                </h1>
+              </div>
+              <p className="text-xs text-zinc-400">
+                stripchat.app のライブ配信をクリックすると HLS / HTML5 ストリームで再生できます。
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-zinc-800 bg-[#111520] p-1">
+                {STRIPCHAT_CATEGORIES.map((c) => (
+                  <button
+                    key={c.value}
+                    type="button"
+                    onClick={() =>
+                      onLoadStripchat({ category: c.value, q: '', page: 1 })
+                    }
+                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      !stripchatQuery && stripchatCategory === c.value
+                        ? 'bg-rose-600 text-white'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onLoadStripchat({
+                    category: stripchatCategory,
+                    q: stripchatQuery,
+                    page: stripchatPagination.currentPage,
+                    refresh: true,
+                  })
+                }
+                disabled={loadingStripchat}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingStripchat ? 'animate-spin' : ''}`} />
+                再取得
+              </button>
+            </div>
+          </div>
+
+          {renderVideoGrid(
+            'stripchat',
+            stripchatVideos,
+            loadingStripchat,
+            stripchatPagination,
+            (nextPage) =>
+              onLoadStripchat({
+                category: stripchatCategory,
+                q: stripchatQuery,
+                page: nextPage,
+              }),
+            stripchatQuery
+              ? `「${stripchatQuery}」に一致する配信が見つかりませんでした。`
+              : '配信一覧を取得できませんでした。',
           )}
         </div>
       )}

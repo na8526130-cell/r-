@@ -455,7 +455,7 @@ export async function fetchImageAsBase64(
   });
 }
 
-export async function attachBase64Thumbnails<T extends { thumbnail: string }>(
+export async function attachBase64Thumbnails<T extends { thumbnail?: string }>(
   items: T[],
   concurrency = 8,
   referer = 'https://njavtv.com/',
@@ -564,6 +564,11 @@ export const DEFAULT_ALLOWED_SITE_HOSTS = [
   'mangaraw.co.uk',
   'www.mangaraw.co.uk',
   'api.mangarw.com',
+  'stripchat.com',
+  'www.stripchat.com',
+  'stripchat.app',
+  'stripchat.nl',
+  'stripchatgirls.com',
 ];
 
 export const ALL_ALLOWED_SITE_HOSTS = DEFAULT_ALLOWED_SITE_HOSTS;

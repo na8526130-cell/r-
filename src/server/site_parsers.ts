@@ -425,6 +425,10 @@ export function parsePornhubDetailFromHtml(
   };
 }
 
+function normalizeMomongaHttps(rawUrl: string): string {
+  return rawUrl.replace(/^http:\/\/((?:[a-z0-9-]+\.)*momon-ga\.(?:com|me)(?:\/|$))/i, 'https://$1');
+}
+
 export function parseMomongaListFromHtml(
   html: string,
   currentPage = 1,
@@ -450,7 +454,7 @@ export function parseMomongaListFromHtml(
       $img.attr('data-original') ||
       $img.attr('src') ||
       '';
-    const thumbnail = toAbsoluteUrl(rawThumb, 'https://momon-ga.com');
+    const thumbnail = normalizeMomongaHttps(toAbsoluteUrl(rawThumb, 'https://momon-ga.com'));
     const validThumb = thumbnail && isSafeHttpUrl(thumbnail) ? thumbnail : '';
 
     const title = (
@@ -469,7 +473,7 @@ export function parseMomongaListFromHtml(
       id,
       title,
       thumbnail: validThumb,
-      url: toAbsoluteUrl(href, 'https://momon-ga.com'),
+      url: normalizeMomongaHttps(toAbsoluteUrl(href, 'https://momon-ga.com')),
       date,
       likes,
     });
@@ -512,7 +516,7 @@ export function parseMomongaDetailFromHtml(
       $img.attr('data-original') ||
       $img.attr('src') ||
       '';
-    const abs = toAbsoluteUrl(raw, 'https://momon-ga.com');
+    const abs = normalizeMomongaHttps(toAbsoluteUrl(raw, 'https://momon-ga.com'));
     if (abs && isSafeHttpUrl(abs) && !seen.has(abs)) {
       seen.add(abs);
       pageUrls.push(abs);
@@ -551,7 +555,7 @@ export function parseMomongaDetailFromHtml(
 
   return {
     title,
-    url: sourceUrl,
+    url: normalizeMomongaHttps(sourceUrl),
     artist,
     tags,
     pageUrls,

@@ -9,6 +9,7 @@ import {
 } from '../utils/tsMp4Transmuxer.ts';
 import { bridgeFetchBinary, DEFAULT_USER_AGENT } from './fetcher.ts';
 import { isSafeHttpUrl, validateExternalUrl } from './security.ts';
+import { preprocessStripchatM3u8 } from './stripchat_resolver.ts';
 
 export interface ParsedHlsVariant {
   label: string;
@@ -40,7 +41,8 @@ export function parseHlsMasterVariants(
   manifestText: string,
   baseUrl: string,
 ): ParsedHlsVariant[] {
-  const lines = manifestText.split(/\r?\n/);
+  const preparedText = preprocessStripchatM3u8(manifestText, baseUrl);
+  const lines = preparedText.split(/\r?\n/);
   const variants: ParsedHlsVariant[] = [];
 
   for (let i = 0; i < lines.length; i++) {
@@ -82,7 +84,8 @@ export function parseMediaPlaylist(
   manifestText: string,
   baseUrl: string,
 ): ParsedMediaPlaylist {
-  const lines = manifestText.split(/\r?\n/);
+  const preparedText = preprocessStripchatM3u8(manifestText, baseUrl);
+  const lines = preparedText.split(/\r?\n/);
   const segments: ParsedSegment[] = [];
   let mediaSequence = 0;
   let totalDuration = 0;
@@ -256,6 +259,13 @@ export async function streamHlsDownload(options: {
     } else if (targetHost.includes('xsz-av.com')) {
       reqHeaders.Referer = 'https://jp.xsz-av.com/';
       reqHeaders.Origin = 'https://jp.xsz-av.com';
+    } else if (
+      targetHost.includes('doppiocdn.') ||
+      targetHost.includes('stripchat.') ||
+      targetHost.includes('strpst.com')
+    ) {
+      reqHeaders.Referer = 'https://stripchat.com/';
+      reqHeaders.Origin = 'https://stripchat.com';
     } else if (
       targetHost.includes('f4splay') ||
       targetHost.includes('f4stream') ||

@@ -37,6 +37,7 @@ import {
   parseXszavDetailFromHtml,
   parseXvideosDetailFromHtml,
 } from './site_parsers.ts';
+import { fetchStripchatDetail } from './stripchat_resolver.ts';
 
 const JOBS_DIR = path.join(os.tmpdir(), 'streamlens_jobs');
 const MAX_COMPLETED_FILES = 6;
@@ -453,6 +454,13 @@ function buildHeadersForUrl(u: string, ua: string): Record<string, string> {
       h.Referer = 'https://twrank.net/';
       h.Origin = 'https://twrank.net';
     } else if (
+      host.includes('doppiocdn.') ||
+      host.includes('stripchat.') ||
+      host.includes('strpst.com')
+    ) {
+      h.Referer = 'https://stripchat.com/';
+      h.Origin = 'https://stripchat.com';
+    } else if (
       host.includes('f4splay') ||
       host.includes('f4stream') ||
       host.includes('f4jav') ||
@@ -515,15 +523,35 @@ async function runJob(job: InternalDownloadJob): Promise<void> {
           requireHttps: true,
         });
         resolveTargetUrl = validatedPage.toString();
-        const directRes = await fetchTargetPage(resolveTargetUrl, job.fetchOpts);
-        if (!directRes.ok && job.slug && validatedPage.hostname.toLowerCase().includes('missav')) {
-          pageRes = await fetchSitePath(
-            'missav',
-            `/ja/${encodeURIComponent(sanitizeSlug(job.slug))}`,
-            job.fetchOpts,
-          );
+        const pageHostLower = validatedPage.hostname.toLowerCase();
+        if (pageHostLower.includes('stripchat.')) {
+          const stripDetail = await fetchStripchatDetail({
+            slug: job.slug,
+            url: resolveTargetUrl,
+            ua,
+          });
+          const primary = stripDetail.streams[0];
+          if (!primary?.url) {
+            throw new Error('抽出可能なストリームが見つかりませんでした');
+          }
+          targetUrl = primary.url;
+          job.m3u8Url = targetUrl;
+          if (stripDetail.title) job.title = stripDetail.title;
+          if (stripDetail.code) job.code = stripDetail.code;
+          job.qualityLabel = primary.label || primary.quality || job.qualityLabel;
+          job.filename = sanitizeMp4Filename(job.code || job.title);
+          pageRes = null;
         } else {
-          pageRes = directRes;
+          const directRes = await fetchTargetPage(resolveTargetUrl, job.fetchOpts);
+          if (!directRes.ok && job.slug && validatedPage.hostname.toLowerCase().includes('missav')) {
+            pageRes = await fetchSitePath(
+              'missav',
+              `/ja/${encodeURIComponent(sanitizeSlug(job.slug))}`,
+              job.fetchOpts,
+            );
+          } else {
+            pageRes = directRes;
+          }
         }
       } else if (job.slug) {
         const slug = sanitizeSlug(job.slug);
@@ -546,7 +574,8 @@ async function runJob(job: InternalDownloadJob): Promise<void> {
       };
 
       let detail;
-      if (!pageRes.ok) {
+      if (pageRes) {
+        if (!pageRes.ok) {
         const pageHost = resolveTargetUrl ? new URL(resolveTargetUrl).hostname.toLowerCase() : '';
         if (
           pageHost.includes('jable.tv') ||
@@ -611,16 +640,17 @@ async function runJob(job: InternalDownloadJob): Promise<void> {
         }
       }
 
-      const primary = detail.streams[0];
-      if (!primary?.url) {
-        throw new Error('抽出可能なストリームが見つかりませんでした');
+        const primary = detail.streams[0];
+        if (!primary?.url) {
+          throw new Error('抽出可能なストリームが見つかりませんでした');
+        }
+        targetUrl = primary.url;
+        job.m3u8Url = targetUrl;
+        if (detail.title) job.title = detail.title;
+        if (detail.code) job.code = detail.code;
+        job.qualityLabel = primary.label || primary.quality || job.qualityLabel;
+        job.filename = sanitizeMp4Filename(job.code || job.title);
       }
-      targetUrl = primary.url;
-      job.m3u8Url = targetUrl;
-      if (detail.title) job.title = detail.title;
-      if (detail.code) job.code = detail.code;
-      job.qualityLabel = primary.label || primary.quality || job.qualityLabel;
-      job.filename = sanitizeMp4Filename(job.code || job.title);
     }
 
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError');

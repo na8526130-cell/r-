@@ -142,6 +142,7 @@ export function HlsPlayer({
   const [errorMessage, setErrorMessage] = useState<string>('');
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const triedStreamIndicesRef = useRef<Set<number>>(new Set());
 
   // MP4 download target quality selector
   const [variants, setVariants] = useState<HlsVariantOption[]>([]);
@@ -151,13 +152,45 @@ export function HlsPlayer({
 
   const playbackUrl = useMemo(() => {
     if (!activeStream) return '';
+    const supportsNativeHls =
+      typeof document !== 'undefined' &&
+      Boolean(document.createElement('video').canPlayType('application/vnd.apple.mpegurl'));
+
+    if (activeStream.url.startsWith('/api/cdn/stripchat-live/')) {
+      if (supportsNativeHls) {
+        const hlsFallback = streams.find((s) => s.type === 'hls');
+        if (hlsFallback) {
+          if (!useProxy) return hlsFallback.url;
+          const refParam = hlsFallback.referer ? `&ref=${encodeURIComponent(hlsFallback.referer)}` : '';
+          return buildCdnMediaUrl(
+            `/api/hls-proxy?url=${encodeURIComponent(hlsFallback.url)}${refParam}`,
+            { apiBaseUrl, cdnBaseUrl },
+          );
+        }
+      }
+      return buildCdnMediaUrl(activeStream.url, { apiBaseUrl, cdnBaseUrl });
+    }
+    if (activeStream.url.startsWith('/api/')) {
+      return buildCdnMediaUrl(activeStream.url, { apiBaseUrl, cdnBaseUrl });
+    }
+    if (engine === 'html5' && activeStream.type === 'hls') {
+      const stripchatMatch = activeStream.url.match(
+        /^https:\/\/edge-hls\.doppiocdn\.(?:media|org)\/hls\/([a-zA-Z0-9_-]{1,64})\/(?:master\/)?/i,
+      );
+      if (stripchatMatch && !supportsNativeHls) {
+        return buildCdnMediaUrl(
+          `/api/cdn/stripchat-live/${encodeURIComponent(stripchatMatch[1])}.mp4`,
+          { apiBaseUrl, cdnBaseUrl },
+        );
+      }
+    }
     if (!useProxy) return activeStream.url;
     const refParam = activeStream.referer ? `&ref=${encodeURIComponent(activeStream.referer)}` : '';
     return buildCdnMediaUrl(
       `/api/hls-proxy?url=${encodeURIComponent(activeStream.url)}${refParam}`,
       { apiBaseUrl, cdnBaseUrl },
     );
-  }, [activeStream, useProxy, apiBaseUrl, cdnBaseUrl]);
+  }, [activeStream, streams, engine, useProxy, apiBaseUrl, cdnBaseUrl]);
 
   const [gasPoster, setGasPoster] = useState<string | undefined>(undefined);
 
@@ -186,6 +219,7 @@ export function HlsPlayer({
   );
 
   useEffect(() => {
+    triedStreamIndicesRef.current = new Set([0]);
     setSelectedStreamIndex(0);
     setEngine(streams[0]?.type === 'mp4' ? 'html5' : 'hls');
   }, [streams]);
@@ -197,12 +231,14 @@ export function HlsPlayer({
       return;
     }
 
-    setDownloadTargetUrl(activeStream.url);
     if (activeStream.type === 'mp4') {
+      const hlsFallback = streams.find((s) => s.type === 'hls')?.url ?? '';
+      setDownloadTargetUrl(activeStream.url.startsWith('/api/') ? hlsFallback : activeStream.url);
       setVariants([]);
       setEngine('html5');
       return;
     }
+    setDownloadTargetUrl(activeStream.url);
 
     let cancelled = false;
     const refParam = activeStream.referer ? `&ref=${encodeURIComponent(activeStream.referer)}` : '';
@@ -227,7 +263,7 @@ export function HlsPlayer({
     return () => {
       cancelled = true;
     };
-  }, [activeStream, apiBaseUrl, buildHeaders]);
+  }, [activeStream, streams, apiBaseUrl, buildHeaders]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -242,15 +278,26 @@ export function HlsPlayer({
       hlsRef.current = null;
     }
 
+    const isDirectStreamMp4 =
+      (activeStream?.type === 'mp4' && !playbackUrl.includes('/api/hls-proxy')) ||
+      playbackUrl.includes('/api/cdn/stripchat-live/');
     const useNativeHtml5 =
-      engine === 'html5' || activeStream?.type === 'mp4' || !Hls.isSupported();
+      engine === 'html5' || isDirectStreamMp4 || !Hls.isSupported();
 
     if (!useNativeHtml5 && Hls.isSupported()) {
       setStatusMessage('HLSマニフェストを読み込み中...');
+      let networkRecoveryAttempts = 0;
       const hls = new Hls({
         enableWorker: !isGasRuntime(apiBaseUrl),
         lowLatencyMode: false,
-        backBufferLength: 90,
+        backBufferLength: 60,
+        liveSyncDurationCount: 3,
+        liveMaxLatencyDurationCount: 10,
+        manifestLoadingTimeOut: 20000,
+        levelLoadingTimeOut: 20000,
+        fragLoadingTimeOut: 20000,
+        levelLoadingMaxRetry: 3,
+        fragLoadingMaxRetry: 4,
         ...(isGasRuntime(apiBaseUrl) && useProxy
           ? { loader: createGasHlsLoaderClass(buildHeaders) }
           : {}),
@@ -282,12 +329,28 @@ export function HlsPlayer({
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (data.fatal) {
           switch (data.type) {
-            case Hls.ErrorTypes.NETWORK_ERROR:
+            case Hls.ErrorTypes.NETWORK_ERROR: {
+              const nextHlsIdx = streams.findIndex(
+                (s, idx) => s.type === 'hls' && !triedStreamIndicesRef.current.has(idx),
+              );
+              if (nextHlsIdx >= 0) {
+                triedStreamIndicesRef.current.add(nextHlsIdx);
+                setStatusMessage('別ミラーCDNへ切替中...');
+                setSelectedStreamIndex(nextHlsIdx);
+                return;
+              }
+              if (networkRecoveryAttempts < 1) {
+                networkRecoveryAttempts++;
+                setStatusMessage('ライブストリームへ再接続中...');
+                hls.startLoad();
+                return;
+              }
               setErrorMessage(
                 `ストリーム通信エラー (${data.details})。HTML5モードへの切替またはプロキシ設定をお試しください。`,
               );
               setStatusMessage('');
               break;
+            }
             case Hls.ErrorTypes.MEDIA_ERROR:
               setErrorMessage('メディアデコードエラーが発生しました。復旧を試行しています...');
               hls.recoverMediaError();
@@ -402,6 +465,7 @@ export function HlsPlayer({
   const handleReload = () => {
     setErrorMessage('');
     if (!playbackUrl) return;
+    triedStreamIndicesRef.current = new Set([selectedStreamIndex]);
     if (engine === 'hls' && activeStream?.type !== 'mp4') {
       setStatusMessage('再接続中...');
     }
@@ -508,7 +572,15 @@ export function HlsPlayer({
           >
             <button
               type="button"
-              onClick={() => setEngine('hls')}
+              onClick={() => {
+                if (activeStream?.type === 'mp4') {
+                  const hlsIdx = streams.findIndex((s) => s.type === 'hls');
+                  if (hlsIdx >= 0) {
+                    setSelectedStreamIndex(hlsIdx);
+                  }
+                }
+                setEngine('hls');
+              }}
               className={`rounded-md px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 engine === 'hls'
                   ? 'bg-rose-600 text-white'
@@ -614,7 +686,11 @@ export function HlsPlayer({
           </button>
 
           <a
-            href={activeStream.url}
+            href={
+              activeStream.url.startsWith('/api/')
+                ? buildCdnMediaUrl(activeStream.url, { apiBaseUrl, cdnBaseUrl })
+                : activeStream.url
+            }
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 transition-colors whitespace-nowrap shrink-0"

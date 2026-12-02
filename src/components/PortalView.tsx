@@ -51,6 +51,14 @@ const PORTAL_CARDS: PortalSiteCard[] = [
     siteId: 'twrank',
   },
   {
+    id: 'stripchat',
+    category: 'VIDEO',
+    name: 'Stripchat',
+    description:
+      'stripchat.app のライブ配信一覧・カテゴリー・検索から HLS / HTML5 ストリームで視聴できます。',
+    siteId: 'stripchat',
+  },
+  {
     id: 'momonga',
     category: 'MANGA',
     name: 'momon-ga',

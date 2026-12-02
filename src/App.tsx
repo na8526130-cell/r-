@@ -150,6 +150,14 @@ export default function App() {
   const [twrankPagination, setTwrankPagination] = useState<PaginationInfo>(EMPTY_PAGINATION);
   const [loadingTwrank, setLoadingTwrank] = useState(false);
 
+  // Stripchat state
+  const [stripchatLoaded, setStripchatLoaded] = useState(false);
+  const [stripchatCategory, setStripchatCategory] = useState('girls');
+  const [stripchatQuery, setStripchatQuery] = useState('');
+  const [stripchatVideos, setStripchatVideos] = useState<VideoCardItem[]>([]);
+  const [stripchatPagination, setStripchatPagination] = useState<PaginationInfo>(EMPTY_PAGINATION);
+  const [loadingStripchat, setLoadingStripchat] = useState(false);
+
   // Pornhub state
   const [pornhubLoaded, setPornhubLoaded] = useState(false);
   const [pornhubSort, setPornhubSort] = useState('');
@@ -803,6 +811,47 @@ export default function App() {
     [fetchCachedApiJson],
   );
 
+  const loadStripchat = useCallback(
+    async (opts: { category?: string; q?: string; page?: number; refresh?: boolean }) => {
+      const category = opts.category ?? stripchatCategory;
+      const q = (opts.q ?? '').trim();
+      const page = opts.page ?? 1;
+      setStripchatLoaded(true);
+      setStripchatCategory(category);
+      setStripchatQuery(q);
+      setLoadingStripchat(true);
+      setCfBlock(null);
+      setErrorMessage('');
+
+      try {
+        const params = new URLSearchParams({ category, page: String(page) });
+        if (q) params.set('q', q);
+        const { ok, data } = await fetchCachedApiJson(
+          `/api/sites/stripchat/list?${params.toString()}`,
+          Boolean(opts.refresh),
+          90 * 1000,
+        );
+        if (!ok || !data.ok) {
+          if (data.cloudflareBlocked) {
+            setCfBlock({ message: data.error, targetUrl: data.targetUrl });
+          } else {
+            setErrorMessage(data.error || 'Stripchat の取得に失敗しました');
+          }
+          return;
+        }
+        setStripchatVideos(data.videos ?? []);
+        setStripchatPagination(
+          data.pagination ?? { currentPage: page, hasNext: false, hasPrev: page > 1 },
+        );
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Stripchat の通信に失敗しました');
+      } finally {
+        setLoadingStripchat(false);
+      }
+    },
+    [fetchCachedApiJson, stripchatCategory],
+  );
+
   const loadPornhub = useCallback(
     async (opts: { q?: string; sort?: string; page?: number; refresh?: boolean }) => {
       const q = (opts.q ?? '').trim();
@@ -959,8 +1008,13 @@ export default function App() {
               `/list?${params.toString()}`,
               Boolean(opts.refresh),
             );
-          } catch (edgeErr) {
-            if (!isGasRuntime(config.apiBaseUrl)) throw edgeErr;
+            if (!responsePair.ok || !responsePair.data?.ok) {
+              responsePair = await fetchCachedApiJson(
+                `/api/sites/nukibooks/list?${params.toString()}`,
+                Boolean(opts.refresh),
+              );
+            }
+          } catch {
             responsePair = await fetchCachedApiJson(
               `/api/sites/nukibooks/list?${params.toString()}`,
               Boolean(opts.refresh),
@@ -1287,6 +1341,13 @@ export default function App() {
         void loadXszav({ q: xszavQuery, page: xszavPagination.currentPage || 1, refresh: forceReload });
       } else if (site === 'twrank' && (!twrankLoaded || forceReload)) {
         void loadTwrank(twrankPeriod, twrankPagination.currentPage || 1, forceReload);
+      } else if (site === 'stripchat' && (!stripchatLoaded || forceReload)) {
+        void loadStripchat({
+          category: stripchatCategory,
+          q: stripchatQuery,
+          page: stripchatPagination.currentPage || 1,
+          refresh: forceReload,
+        });
       } else if (site === 'pornhub' && (!pornhubLoaded || forceReload)) {
         void loadPornhub({ q: pornhubQuery, sort: pornhubSort, page: pornhubPagination.currentPage || 1, refresh: forceReload });
       } else if (site === 'momonga' && (!momongaLoaded || forceReload)) {
@@ -1345,6 +1406,10 @@ export default function App() {
       twrankLoaded,
       twrankPeriod,
       twrankPagination.currentPage,
+      stripchatLoaded,
+      stripchatCategory,
+      stripchatQuery,
+      stripchatPagination.currentPage,
       pornhubLoaded,
       pornhubQuery,
       pornhubSort,
@@ -1393,6 +1458,7 @@ export default function App() {
       loadJable,
       loadXszav,
       loadTwrank,
+      loadStripchat,
       loadPornhub,
       loadMomonga,
       loadHitomi,
@@ -1488,8 +1554,14 @@ export default function App() {
             false,
             15 * 60 * 1000,
           );
-        } catch (edgeErr) {
-          if (!isGasRuntime(config.apiBaseUrl)) throw edgeErr;
+          if (!responsePair.ok || !responsePair.data?.ok) {
+            responsePair = await fetchCachedApiJson(
+              `/api/sites/${routeSite}/detail?${params.toString()}`,
+              false,
+              15 * 60 * 1000,
+            );
+          }
+        } catch {
           responsePair = await fetchCachedApiJson(
             `/api/sites/${routeSite}/detail?${params.toString()}`,
             false,
@@ -1630,6 +1702,9 @@ export default function App() {
       } else if (item.pageUrl?.includes('xsz-av.com')) {
         siteGuess = 'xszav';
         urlGuess = item.pageUrl || '';
+      } else if (item.pageUrl?.includes('stripchat.')) {
+        siteGuess = 'stripchat';
+        urlGuess = item.pageUrl || `https://stripchat.com/${encodeURIComponent(item.slug || '')}`;
       }
       void openVideoForPlayback(siteGuess, {
         slug: item.slug || 'video',
@@ -1648,8 +1723,30 @@ export default function App() {
     const url = directM3u8Input.trim();
     if (!url) return;
 
-    setErrorMessage('');
     const isMp4 = /\.mp4(\?|$)/i.test(url);
+    const isM3u8 = /\.m3u8(\?|$)/i.test(url);
+    if (!isMp4 && !isM3u8 && /^https?:\/\/(?:www\.)?stripchat\.(?:app|com|nl|girls\.com)\//i.test(url)) {
+      try {
+        const u = new URL(url);
+        const parts = u.pathname.split('/').filter(Boolean);
+        const modelSlug = decodeURIComponent(parts[parts.length - 1] ?? '');
+        if (modelSlug) {
+          void openVideoForPlayback('stripchat', {
+            slug: modelSlug,
+            code: 'LIVE',
+            title: modelSlug,
+            thumbnail: '',
+            duration: 'LIVE',
+            url: `https://stripchat.com/${encodeURIComponent(modelSlug)}`,
+          });
+          return;
+        }
+      } catch {
+        // fall through to direct stream handling
+      }
+    }
+
+    setErrorMessage('');
     setActiveVideo({
       slug: isMp4 ? 'direct-mp4' : 'direct-hls',
       code: isMp4 ? 'DIRECT-MP4' : 'DIRECT-HLS',
@@ -1877,6 +1974,12 @@ export default function App() {
             twrankPagination={twrankPagination}
             loadingTwrank={loadingTwrank}
             onLoadTwrank={(period, page, refresh) => void loadTwrank(period, page, refresh)}
+            stripchatCategory={stripchatCategory}
+            stripchatQuery={stripchatQuery}
+            stripchatVideos={stripchatVideos}
+            stripchatPagination={stripchatPagination}
+            loadingStripchat={loadingStripchat}
+            onLoadStripchat={(opts) => void loadStripchat(opts)}
             pornhubSort={pornhubSort}
             pornhubQuery={pornhubQuery}
             pornhubVideos={pornhubVideos}
