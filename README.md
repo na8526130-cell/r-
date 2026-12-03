@@ -62,7 +62,7 @@
         │  18歳以上（居住地域の成人年齢以上）の確認
         ▼
 [3. 利用規約同意ゲート (TermsGate)]
-        │  利用規約（全6条・確認チェックボックス）への同意
+        │  利用規約（全12条・確認チェックボックス）への同意
         ▼
 [4. MIST ポータル (PortalView)]
         └─ 動画 (8) / 漫画 (4) / 画像 (2) / 小説 (2) / おかず共有 (1) / ダウンロード・接続設定
@@ -126,7 +126,7 @@
 │   ├── components/                  # UI コンポーネント群
 │   │   ├── StudyPortal.tsx          #   学習ポータル風認証ゲート画面
 │   │   ├── AgeGate.tsx              #   18+ 年齢確認ゲート
-│   │   ├── TermsGate.tsx            #   利用規約同意ゲート（全6条）
+│   │   ├── TermsGate.tsx            #   利用規約同意ゲート（全12条）
 │   │   ├── PortalView.tsx           #   ポータル画面（16外部サイト＋おかず共有）
 │   │   ├── SiteBrowserView.tsx      #   一覧・検索・ジャンルブラウザ
 │   │   ├── HlsPlayer.tsx            #   HLS / MP4 プレイヤー
@@ -443,4 +443,4 @@ GAS 版では `UrlFetchApp` が Google 側の共有 IP 経由でリクエスト�
 
 - 制定日: 2026年12月2日
 - 対象リポジトリ: `https://github.com/na8526130-cell/r-`
-- アプリ内規約モジュールとの整合: `src/components/TermsGate.tsx`（第1条〜第6条）および `src/components/AgeGate.tsx` の規定を包含・拡張しています。
+- アプリ内規約モジュールとの整合: `src/components/TermsGate.tsx`（第1条〜第12条）および `src/components/AgeGate.tsx` の規定と整合しています。

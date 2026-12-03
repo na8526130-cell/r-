@@ -3931,12 +3931,14 @@ export function createApiApp(): express.Express {
         title?: unknown;
         body?: unknown;
         fileIds?: unknown;
+        attested?: unknown;
       };
       const post = await createOkazuPostInStore({
         category: body.category,
         title: body.title,
         body: body.body,
         fileIds: body.fileIds,
+        attested: body.attested,
       });
       res.status(201).json({ ok: true, post });
     } catch (err) {

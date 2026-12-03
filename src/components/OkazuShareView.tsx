@@ -3,6 +3,7 @@ import {
   ArrowUp,
   BookOpen,
   Check,
+  CheckSquare,
   Download,
   FileText,
   Film,
@@ -11,6 +12,7 @@ import {
   MessageSquare,
   Plus,
   Search,
+  Square,
   Trash2,
   Upload,
   X,
@@ -300,6 +302,7 @@ export function OkazuShareView({ apiBaseUrl, authToken }: OkazuShareViewProps) {
   const [uploadStatusKind, setUploadStatusKind] = useState<'error' | 'success' | ''>('');
   const [submittingPost, setSubmittingPost] = useState(false);
   const [composerError, setComposerError] = useState('');
+  const [postConfirmed, setPostConfirmed] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Detail modal + comment + download state
@@ -672,6 +675,10 @@ export function OkazuShareView({ apiBaseUrl, authToken }: OkazuShareViewProps) {
       setComposerError('ファイルを1つ以上アップロードしてください');
       return;
     }
+    if (!postConfirmed) {
+      setComposerError('投稿前の確認チェックボックスにチェックを入れてください');
+      return;
+    }
 
     setSubmittingPost(true);
     try {
@@ -685,6 +692,7 @@ export function OkazuShareView({ apiBaseUrl, authToken }: OkazuShareViewProps) {
             title: titleTrimmed,
             body: postBody,
             fileIds: uploadedFiles.map((f) => f.id),
+            attested: postConfirmed,
           }),
         },
         apiBaseUrl,
@@ -703,6 +711,7 @@ export function OkazuShareView({ apiBaseUrl, authToken }: OkazuShareViewProps) {
       setUploadedFiles([]);
       setUploadStatusMsg('');
       setUploadStatusKind('');
+      setPostConfirmed(false);
       setComposerOpen(false);
       setFilterCategory('all');
       setAppliedQuery('');
@@ -936,7 +945,12 @@ export function OkazuShareView({ apiBaseUrl, authToken }: OkazuShareViewProps) {
 
         <button
           type="button"
-          onClick={() => setComposerOpen((v) => !v)}
+          onClick={() => {
+            setComposerOpen((v) => {
+              if (v) setPostConfirmed(false);
+              return !v;
+            });
+          }}
           className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-rose-500 transition-colors whitespace-nowrap shrink-0"
         >
           {composerOpen ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
@@ -1201,6 +1215,30 @@ export function OkazuShareView({ apiBaseUrl, authToken }: OkazuShareViewProps) {
             )}
           </div>
 
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={postConfirmed}
+            onClick={() => {
+              setPostConfirmed((prev) => !prev);
+              if (composerError) setComposerError('');
+            }}
+            className={`w-full flex items-start gap-3 rounded-lg border px-4 py-3 text-left text-xs sm:text-sm transition-colors ${
+              postConfirmed
+                ? 'border-rose-500/60 bg-rose-950/20 text-zinc-100'
+                : 'border-zinc-800 bg-[#0A0D14] text-zinc-300 hover:border-zinc-700'
+            }`}
+          >
+            {postConfirmed ? (
+              <CheckSquare className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+            ) : (
+              <Square className="w-4 h-4 text-zinc-500 shrink-0 mt-0.5" />
+            )}
+            <span className="leading-relaxed">
+              投稿するコンテンツが利用規約（第5条）に違反しないこと（正当な権利を有し、違法コンテンツ・児童ポルノ・無許可の個人情報等を含まないこと）を確認しました
+            </span>
+          </button>
+
           {composerError && (
             <div className="rounded-lg border border-rose-500/30 bg-rose-950/30 px-4 py-2.5 text-xs text-rose-200">
               {composerError}
@@ -1210,15 +1248,18 @@ export function OkazuShareView({ apiBaseUrl, authToken }: OkazuShareViewProps) {
           <div className="flex flex-wrap items-center justify-end gap-3 pt-2 border-t border-zinc-800/80">
             <button
               type="button"
-              onClick={() => setComposerOpen(false)}
+              onClick={() => {
+                setPostConfirmed(false);
+                setComposerOpen(false);
+              }}
               className="rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 whitespace-nowrap shrink-0"
             >
               キャンセル
             </button>
             <button
               type="submit"
-              disabled={submittingPost || uploading}
-              className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-5 py-2 text-sm font-semibold text-white hover:bg-rose-500 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+              disabled={submittingPost || uploading || !postConfirmed}
+              className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-5 py-2 text-sm font-semibold text-white hover:bg-rose-500 transition-colors disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
             >
               {submittingPost ? (
                 <Loader2 className="w-4 h-4 animate-spin" />

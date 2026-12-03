@@ -6,10 +6,12 @@ import type {
   OkazuPost,
 } from '../types.ts';
 import {
+  isOkazuPostAttested,
   normalizeOkazuAuthor,
   normalizeOkazuCommentBody,
   normalizeOkazuPostBody,
   normalizeOkazuTitle,
+  OKAZU_ATTESTATION_REQUIRED_MESSAGE,
   OKAZU_CHUNK_BYTES,
   OKAZU_MAX_FILE_BYTES,
   OKAZU_MAX_FILES_PER_POST,
@@ -624,7 +626,11 @@ export function gasCreateOkazuPost(input: {
   title: unknown;
   body: unknown;
   fileIds: unknown;
+  attested?: unknown;
 }): OkazuPost {
+  if (!isOkazuPostAttested(input.attested)) {
+    throw new Error(OKAZU_ATTESTATION_REQUIRED_MESSAGE);
+  }
   const category: OkazuCategory | null = validateOkazuCategory(input.category);
   if (!category) {
     throw new Error('投稿カテゴリを選択してください');

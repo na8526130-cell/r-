@@ -3408,6 +3408,7 @@ export async function gasApiDispatch(req: GasApiRequest): Promise<GasApiResponse
         title: parsedBody.title,
         body: parsedBody.body,
         fileIds: parsedBody.fileIds,
+        attested: parsedBody.attested,
       });
       return makeJsonResponse(201, { ok: true, post });
     } catch (err) {

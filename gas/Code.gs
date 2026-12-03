@@ -22451,6 +22451,10 @@ var __StreamLensGas = (() => {
       counts
     };
   }
+  var OKAZU_ATTESTATION_REQUIRED_MESSAGE = "\u6295\u7A3F\u524D\u306E\u78BA\u8A8D\u30C1\u30A7\u30C3\u30AF\u30DC\u30C3\u30AF\u30B9\u306B\u30C1\u30A7\u30C3\u30AF\u3092\u5165\u308C\u3066\u304F\u3060\u3055\u3044";
+  function isOkazuPostAttested(raw) {
+    return raw === true;
+  }
 
   // src/gas/okazu_gas_store.ts
   var __defProp8 = Object.defineProperty;
@@ -22947,6 +22951,9 @@ var __StreamLensGas = (() => {
     });
   }
   function gasCreateOkazuPost(input) {
+    if (!isOkazuPostAttested(input.attested)) {
+      throw new Error(OKAZU_ATTESTATION_REQUIRED_MESSAGE);
+    }
     const category = validateOkazuCategory(input.category);
     if (!category) {
       throw new Error("\u6295\u7A3F\u30AB\u30C6\u30B4\u30EA\u3092\u9078\u629E\u3057\u3066\u304F\u3060\u3055\u3044");
@@ -25908,7 +25915,8 @@ var __StreamLensGas = (() => {
           category: parsedBody.category,
           title: parsedBody.title,
           body: parsedBody.body,
-          fileIds: parsedBody.fileIds
+          fileIds: parsedBody.fileIds,
+          attested: parsedBody.attested
         });
         return makeJsonResponse(201, { ok: true, post });
       } catch (err) {

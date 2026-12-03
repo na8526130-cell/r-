@@ -283,3 +283,9 @@ export function queryOkazuPosts(
     counts,
   };
 }
+export const OKAZU_ATTESTATION_REQUIRED_MESSAGE =
+  '投稿前の確認チェックボックスにチェックを入れてください';
+
+export function isOkazuPostAttested(raw: unknown): boolean {
+  return raw === true;
+}

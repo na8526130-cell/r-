@@ -2346,6 +2346,22 @@ test('15. おかず共有 (Okazu Share): chunked upload, 50-char title, 100-char
   const fileId = completeRes.json.file.id as string;
   assert.ok(fileId.startsWith('f_'));
 
+  // 1b. Enforce poster checkmark attestation (attested === true)
+  const unattestedRes = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'POST',
+    path: '/api/okazu/posts',
+    headers: hdrs,
+    body: JSON.stringify({
+      category: 'image',
+      title: 'チェックなしテスト',
+      body: 'キャプション',
+      fileIds: [fileId],
+      attested: false,
+    }),
+  });
+  assert.equal(unattestedRes.status, 400);
+  assert.equal(unattestedRes.json.ok, false);
+
   // 2. Enforce 50-char title limit
   const overTitleRes = sim.invokeRpc<ApiResult>('gasApiDispatch', {
     method: 'POST',
@@ -2356,6 +2372,7 @@ test('15. おかず共有 (Okazu Share): chunked upload, 50-char title, 100-char
       title: 'あ'.repeat(51),
       body: 'キャプション',
       fileIds: [fileId],
+      attested: true,
     }),
   });
   assert.equal(overTitleRes.status, 400);
@@ -2372,6 +2389,7 @@ test('15. おかず共有 (Okazu Share): chunked upload, 50-char title, 100-char
       title: exactTitle,
       body: 'テスト画像の説明文',
       fileIds: [fileId],
+      attested: true,
     }),
   });
   assert.equal(imgPostRes.status, 201);
@@ -2390,6 +2408,7 @@ test('15. おかず共有 (Okazu Share): chunked upload, 50-char title, 100-char
       title: 'テキスト投稿テスト',
       body: 'これは専用検索でヒットする本文キーワードXYZ987です。',
       fileIds: [],
+      attested: true,
     }),
   });
   assert.equal(textPostRes.status, 201);
@@ -2530,6 +2549,38 @@ test('15. おかず共有 (Okazu Share): chunked upload, 50-char title, 100-char
       assert.equal(rangeRes.status, 206);
       assert.equal(rangeRes.headers.get('content-range'), `bytes 0-9/${fakeMp4.length}`);
       assert.equal(await rangeRes.text(), '0123456789');
+
+      // Node Express poster attestation gate
+      const nodeUnattested = await fetch(`${base}/api/okazu/posts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${nodeToken}` },
+        body: JSON.stringify({
+          category: 'text',
+          title: '未チェック投稿',
+          body: '本文',
+          fileIds: [],
+        }),
+      });
+      assert.equal(nodeUnattested.status, 400);
+
+      const nodeAttested = await fetch(`${base}/api/okazu/posts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${nodeToken}` },
+        body: JSON.stringify({
+          category: 'text',
+          title: 'チェック済み投稿',
+          body: '本文',
+          fileIds: [],
+          attested: true,
+        }),
+      });
+      assert.equal(nodeAttested.status, 201);
+
+      const indexHtmlText = fs.readFileSync(path.join(process.cwd(), 'gas/Index.html'), 'utf8');
+      assert.ok(
+        indexHtmlText.includes('投稿するコンテンツが利用規約（第5条）に違反しないこと'),
+        'GAS Index.html should include poster confirmation checkbox text',
+      );
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
