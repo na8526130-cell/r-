@@ -925,6 +925,12 @@ export const DEFAULT_ALLOWED_SITE_HOSTS = [
   'stripchat.app',
   'stripchat.nl',
   'stripchatgirls.com',
+  'po-kaki-to.com',
+  'www.po-kaki-to.com',
+  'img.po-kaki-to.com',
+  'movie.po-kaki-to.com',
+  'movie2.po-kaki-to.com',
+  'f2-movie.po-kaki-to.com',
 ];
 
 export const ALL_ALLOWED_SITE_HOSTS = DEFAULT_ALLOWED_SITE_HOSTS;

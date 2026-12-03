@@ -80,6 +80,13 @@ import {
   preprocessStripchatM3u8,
 } from '../server/stripchat_resolver.ts';
 import {
+  parsePokakitoDetailFromHtml,
+  parsePokakitoListFromHtml,
+  parsePokakitoMoviePhpStreams,
+  parsePokakitoTagsFromHtml,
+  POKAKITO_ORIGIN,
+} from '../server/pokakito_resolver.ts';
+import {
   gasAbortOkazuUpload,
   gasAddOkazuComment,
   gasAppendOkazuUploadChunk,
@@ -418,6 +425,9 @@ function applyStreamHostHeaders(
     ) {
       headers.Referer = 'https://stripchat.com/';
       headers.Origin = 'https://stripchat.com';
+    } else if (targetHost.includes('po-kaki-to.com')) {
+      headers.Referer = 'https://www.po-kaki-to.com/';
+      headers.Origin = 'https://www.po-kaki-to.com';
     }
   } catch {
     // ignore malformed URL
@@ -1894,6 +1904,221 @@ export async function gasApiDispatch(req: GasApiRequest): Promise<GasApiResponse
     }
   }
 
+  // 6.5 ポッカキット (https://www.po-kaki-to.com/) — Base64 images + stream video extraction
+  if (method === 'GET' && pathname === '/api/sites/pokakito/list') {
+    try {
+      const category = (query.get('category') ?? '').trim();
+      const tag = (query.get('tag') ?? '').trim();
+      const q = (query.get('q') ?? '').trim();
+      const page = Math.max(1, Number.parseInt(query.get('page') ?? '1', 10) || 1);
+
+      let targetUrl = page > 1 ? `${POKAKITO_ORIGIN}/page/${page}` : `${POKAKITO_ORIGIN}/`;
+      if (q) {
+        const base = page > 1 ? `${POKAKITO_ORIGIN}/page/${page}` : `${POKAKITO_ORIGIN}/`;
+        const u = new URL(base);
+        u.searchParams.set('s', q);
+        targetUrl = u.toString();
+      } else if (tag) {
+        const cleanTag = tag.replace(/^\/+|\/+$/g, '');
+        targetUrl =
+          page > 1
+            ? `${POKAKITO_ORIGIN}/archives/tag/${encodeURIComponent(cleanTag)}/page/${page}`
+            : `${POKAKITO_ORIGIN}/archives/tag/${encodeURIComponent(cleanTag)}/`;
+      } else if (category === 'ero') {
+        targetUrl =
+          page > 1
+            ? `${POKAKITO_ORIGIN}/archives/page/${page}`
+            : `${POKAKITO_ORIGIN}/archives/`;
+      } else if (category === 'guro') {
+        targetUrl =
+          page > 1
+            ? `${POKAKITO_ORIGIN}/guro/page/${page}`
+            : `${POKAKITO_ORIGIN}/guro/`;
+      } else if (category === 'ranking') {
+        targetUrl = `${POKAKITO_ORIGIN}/ranking-page`;
+      }
+
+      return await respondWithSiteCache(
+        query,
+        {
+          cacheKey: `pokakito:list:c=${category}:t=${tag}:q=${q}:p${page}`,
+          ttlMs: 4 * 60 * 1000,
+          staleGraceMs: 25 * 60 * 1000,
+          defaultError: 'ポッカキットの取得に失敗しました',
+        },
+        async () => {
+          const opts = readFetcherOptions(reqHeaders);
+          const result = await fetchTargetPage(targetUrl, {
+            ...opts,
+            allowedHosts: ['po-kaki-to.com', 'www.po-kaki-to.com'],
+          });
+
+          if (!result.ok) {
+            return {
+              ok: false,
+              status: 200,
+              payload: {
+                ok: false,
+                cloudflareBlocked: result.cloudflareBlocked,
+                error: result.error || 'ポッカキットの取得に失敗しました',
+                targetUrl,
+              },
+            };
+          }
+
+          const parsed = parsePokakitoListFromHtml(result.html, result.finalUrl, page);
+          const items = await attachBase64Thumbnails(parsed.items, 8, `${POKAKITO_ORIGIN}/`);
+
+          return {
+            ok: true,
+            skipCache: items.length === 0 && !q,
+            payload: {
+              ok: true,
+              items,
+              pagination: parsed.pagination,
+            },
+          };
+        },
+      );
+    } catch (err) {
+      return makeJsonResponse(400, {
+        ok: false,
+        error: err instanceof Error ? err.message : 'ポッカキットの取得に失敗しました',
+      });
+    }
+  }
+
+  if (method === 'GET' && pathname === '/api/sites/pokakito/tags') {
+    return respondWithSiteCache(
+      query,
+      {
+        cacheKey: 'pokakito:tags',
+        ttlMs: 60 * 60 * 1000,
+        staleGraceMs: 6 * 60 * 60 * 1000,
+        defaultError: 'タグ一覧の取得に失敗しました',
+      },
+      async () => {
+        const opts = readFetcherOptions(reqHeaders);
+        const result = await fetchTargetPage(`${POKAKITO_ORIGIN}/archives/taglist/`, {
+          ...opts,
+          allowedHosts: ['po-kaki-to.com', 'www.po-kaki-to.com'],
+        });
+        if (!result.ok) {
+          return {
+            ok: false,
+            status: 200,
+            payload: { ok: false, error: result.error, tags: [] },
+          };
+        }
+        const tags = parsePokakitoTagsFromHtml(result.html);
+        return {
+          ok: true,
+          skipCache: tags.length === 0,
+          payload: { ok: true, tags },
+        };
+      },
+    );
+  }
+
+  if (method === 'GET' && pathname === '/api/sites/pokakito/detail') {
+    try {
+      const rawUrl = (query.get('url') ?? '').trim();
+      if (!rawUrl) {
+        return makeJsonResponse(400, { ok: false, error: '記事 URL を指定してください' });
+      }
+
+      const validated = await validateExternalUrl(rawUrl, {
+        allowedHosts: ['po-kaki-to.com', 'www.po-kaki-to.com'],
+        requireHttps: true,
+      });
+
+      return await respondWithSiteCache(
+        query,
+        {
+          cacheKey: `pokakito:detail:${validated.toString()}`,
+          ttlMs: 15 * 60 * 1000,
+          staleGraceMs: 60 * 60 * 1000,
+          defaultError: '記事の解析に失敗しました',
+        },
+        async () => {
+          const opts = readFetcherOptions(reqHeaders);
+          const result = await fetchTargetPage(validated.toString(), {
+            ...opts,
+            allowedHosts: ['po-kaki-to.com', 'www.po-kaki-to.com'],
+          });
+
+          if (!result.ok) {
+            return {
+              ok: false,
+              status: 200,
+              payload: {
+                ok: false,
+                cloudflareBlocked: result.cloudflareBlocked,
+                error: result.error,
+                targetUrl: validated.toString(),
+              },
+            };
+          }
+
+          const { detail, moviePhpUrls } = parsePokakitoDetailFromHtml(result.html, result.finalUrl);
+
+          if (moviePhpUrls.length > 0) {
+            const seenUrls = new Set(detail.streams.map((s) => s.url.split('?')[0]));
+            for (const mpUrl of moviePhpUrls.slice(0, 4)) {
+              try {
+                const mpRes = await fetchTargetPage(mpUrl, {
+                  ...opts,
+                  allowedHosts: ['po-kaki-to.com', 'www.po-kaki-to.com'],
+                });
+                if (mpRes.ok) {
+                  const extra = parsePokakitoMoviePhpStreams(mpRes.html, mpRes.finalUrl);
+                  for (const s of extra) {
+                    const key = s.url.split('?')[0];
+                    if (!seenUrls.has(key)) {
+                      seenUrls.add(key);
+                      detail.streams.push({
+                        ...s,
+                        label: `動画 ${detail.streams.length + 1} (${s.type.toUpperCase()})`,
+                      });
+                    }
+                  }
+                }
+              } catch {
+                // ignore failed fallback movie.php fetch
+              }
+            }
+          }
+
+          const [initialImages, relatedWithBase64] = await Promise.all([
+            detail.imageUrls.length > 0
+              ? fetchImagesAsBase64Batch(detail.imageUrls.slice(0, 24), `${POKAKITO_ORIGIN}/`, 8)
+              : Promise.resolve([]),
+            detail.related.length > 0
+              ? attachBase64Thumbnails(detail.related, 6, `${POKAKITO_ORIGIN}/`)
+              : Promise.resolve([]),
+          ]);
+
+          detail.images = initialImages.filter((img) => Boolean(img.base64));
+          detail.related = relatedWithBase64;
+
+          return {
+            ok: true,
+            skipCache: detail.imageUrls.length === 0 && detail.streams.length === 0,
+            payload: {
+              ok: true,
+              article: detail,
+            },
+          };
+        },
+      );
+    } catch (err) {
+      return makeJsonResponse(400, {
+        ok: false,
+        error: err instanceof Error ? err.message : '記事の解析に失敗しました',
+      });
+    }
+  }
+
   // 7. Hitomi.la
   if (method === 'GET' && pathname === '/api/sites/hitomi/list') {
     const category = (query.get('category') ?? 'index').trim();
@@ -2942,9 +3167,12 @@ export async function gasApiDispatch(req: GasApiRequest): Promise<GasApiResponse
       for (const item of rawUrls.slice(0, 20)) {
         if (typeof item !== 'string' || !item.trim()) continue;
         const rawPageUrl = item.trim();
-        const normalizedPageUrl = referer.includes('momon-ga.') || /momon-ga\.(?:com|me)/i.test(rawPageUrl)
-          ? rawPageUrl.replace(/^http:\/\//i, 'https://')
-          : rawPageUrl;
+        const normalizedPageUrl =
+          referer.includes('momon-ga.') ||
+          referer.includes('po-kaki-to.com') ||
+          /momon-ga\.(?:com|me)|po-kaki-to\.com/i.test(rawPageUrl)
+            ? rawPageUrl.replace(/^http:\/\//i, 'https://')
+            : rawPageUrl;
         const validated = await validateExternalUrl(normalizedPageUrl, { requireHttps: true });
         safeUrls.push(validated.toString());
       }
@@ -3240,6 +3468,53 @@ export async function gasApiDispatch(req: GasApiRequest): Promise<GasApiResponse
               result.setCookie,
             );
             imgReferer = 'https://jp.pornhub.com/';
+          } else if (finalHost.includes('po-kaki-to.com')) {
+            const parsedPk = parsePokakitoDetailFromHtml(result.html, result.finalUrl);
+            if (parsedPk.moviePhpUrls.length > 0) {
+              const seenUrls = new Set(parsedPk.detail.streams.map((s) => s.url.split('?')[0]));
+              for (const mpUrl of parsedPk.moviePhpUrls.slice(0, 4)) {
+                try {
+                  const mpRes = await fetchTargetPage(mpUrl, {
+                    ...opts,
+                    allowedHosts: ['po-kaki-to.com', 'www.po-kaki-to.com'],
+                  });
+                  if (mpRes.ok) {
+                    const extra = parsePokakitoMoviePhpStreams(mpRes.html, mpRes.finalUrl);
+                    for (const s of extra) {
+                      const key = s.url.split('?')[0];
+                      if (!seenUrls.has(key)) {
+                        seenUrls.add(key);
+                        parsedPk.detail.streams.push({
+                          ...s,
+                          label: `動画 ${parsedPk.detail.streams.length + 1} (${s.type.toUpperCase()})`,
+                        });
+                      }
+                    }
+                  }
+                } catch {
+                  // ignore failed fallback movie.php fetch
+                }
+              }
+            }
+            detail = {
+              slug: parsedPk.detail.id,
+              code: parsedPk.detail.id.toUpperCase(),
+              title: parsedPk.detail.title,
+              poster: parsedPk.detail.imageUrls[0] || '',
+              duration: '',
+              releaseDate: parsedPk.detail.date ?? '',
+              actresses: [],
+              genres: parsedPk.detail.categories.map((c) => ({
+                slug: c,
+                name: c,
+                url: `${POKAKITO_ORIGIN}/`,
+              })),
+              maker: 'po-kaki-to.com',
+              description: parsedPk.detail.bodyParagraphs.join(' ').slice(0, 240),
+              sourceUrl: result.finalUrl,
+              streams: parsedPk.detail.streams,
+            };
+            imgReferer = `${POKAKITO_ORIGIN}/`;
           } else {
             detail = extractStreamsFromHtml(result.html, result.finalUrl);
             if (finalHost.includes('missav')) imgReferer = 'https://missav.ws/';
@@ -3481,6 +3756,7 @@ function inferImageReferer(hostname: string): string {
     return 'https://stripchat.com/';
   }
   if (h.includes('missav')) return 'https://missav.ws/';
+  if (h.includes('po-kaki-to.com')) return 'https://www.po-kaki-to.com/';
   if (h.includes('mangaraw') || h.includes('mangarw') || h.includes('mangabuzz')) {
     return 'https://mangaraw.co.uk/';
   }

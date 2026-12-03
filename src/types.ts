@@ -144,6 +144,45 @@ export interface ConnectionConfig {
   cookie: string;
 }
 
+export interface PokakitoTagItem {
+  name: string;
+  slug: string;
+  url: string;
+}
+
+export interface PokakitoArticleItem {
+  id: string;
+  title: string;
+  url: string;
+  thumbnail: string;
+  date?: string;
+  categories: string[];
+  commentCount?: string;
+  pvCount?: string;
+  hasVideo?: boolean;
+  excerpt?: string;
+}
+
+export interface PokakitoImageItem {
+  url: string;
+  base64: string;
+}
+
+export interface PokakitoArticleDetail {
+  id: string;
+  title: string;
+  url: string;
+  date?: string;
+  categories: string[];
+  tags: string[];
+  bodyParagraphs: string[];
+  imageUrls: string[];
+  images: PokakitoImageItem[];
+  streams: ExtractedStream[];
+  related: PokakitoArticleItem[];
+  referer: string;
+}
+
 export type SiteId =
   | 'missav'
   | 'xvideos'
@@ -157,6 +196,7 @@ export type SiteId =
   | 'mangaraw'
   | 'pashalism'
   | 'eropuru'
+  | 'pokakito'
   | 'hken'
   | 'minh'
   | 'pornhub'

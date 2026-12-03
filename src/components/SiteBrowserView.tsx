@@ -16,21 +16,25 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import type { EnqueueDownloadInput } from '../hooks/useDownloadManager';
 import type {
   ActiveTab,
   DownloadQueueItem,
+  ExtractedVideoDetail,
   GenreItem,
   MangaCardItem,
   MangarawGenre,
   MangarawMangaInfo,
   NovelCardItem,
   PaginationInfo,
+  PokakitoArticleItem,
   SiteId,
   VideoCardItem,
 } from '../types';
 import { buildCdnImageUrl, DEFAULT_CDN_BASE } from '../utils/apiBase';
 import { gasProxyImageDataUrl, isGasRuntime } from '../utils/gasTransport';
 import { CloudflareNotice } from './CloudflareNotice';
+import { PokakitoView } from './PokakitoView';
 
 const SAFE_BASE64_IMAGE_RE =
   /^data:image\/(jpeg|jpg|png|webp|gif|avif);base64,[A-Za-z0-9+/=]+$/i;
@@ -305,6 +309,7 @@ const SITE_TABS: Array<{ id: SiteId; label: string }> = [
   { id: 'mangaraw', label: 'MangaRaw' },
   { id: 'pashalism', label: 'ぱしゃりずむ' },
   { id: 'eropuru', label: 'エロプル' },
+  { id: 'pokakito', label: 'ポッカキット' },
   { id: 'hken', label: 'エチケン' },
   { id: 'minh', label: 'min-h' },
   { id: 'pornhub', label: 'Pornhub' },
@@ -471,6 +476,23 @@ interface SiteBrowserViewProps {
   onLoadMinh: (opts: { category?: string; q?: string; page?: number; refresh?: boolean }) => void;
   // Shared Novel opener
   onOpenNovel: (site: 'hken' | 'minh', item: NovelCardItem) => void;
+  // pokakito
+  pokakitoCategory: string;
+  pokakitoTag: string;
+  pokakitoQuery: string;
+  pokakitoItems: PokakitoArticleItem[];
+  pokakitoPagination: PaginationInfo;
+  loadingPokakito: boolean;
+  onLoadPokakito: (opts: {
+    category?: string;
+    tag?: string;
+    q?: string;
+    page?: number;
+    refresh?: boolean;
+  }) => void;
+  buildHeaders: () => Record<string, string>;
+  onEnqueueDownload: (input: EnqueueDownloadInput) => void;
+  onOpenInMainPlayer: (detail: ExtractedVideoDetail) => void;
   // Inline Cloudflare / error notice inside the active browser view
   cfBlock?: { message: string; targetUrl?: string } | null;
   errorMessage?: string;
@@ -598,6 +620,16 @@ export function SiteBrowserView({
   loadingMinh,
   onLoadMinh,
   onOpenNovel,
+  pokakitoCategory,
+  pokakitoTag,
+  pokakitoQuery,
+  pokakitoItems,
+  pokakitoPagination,
+  loadingPokakito,
+  onLoadPokakito,
+  buildHeaders,
+  onEnqueueDownload,
+  onOpenInMainPlayer,
   cfBlock = null,
   errorMessage = '',
   onNavigateTab,
@@ -622,6 +654,7 @@ export function SiteBrowserView({
     (activeSite === 'nukibooks' && !loadingNukibooks && nukibooksItems.length === 0) ||
     (activeSite === 'mangaraw' && !mangarawSelectedManga && !loadingMangaraw && mangarawItems.length === 0) ||
     (activeSite === 'pashalism' && !loadingPashalism && pashalismItems.length === 0) ||
+    (activeSite === 'pokakito' && !loadingPokakito && pokakitoItems.length === 0) ||
     (activeSite === 'eropuru' &&
       !loadingEropuru &&
       eropuruCollections.length === 0 &&
@@ -673,6 +706,7 @@ export function SiteBrowserView({
     else if (activeSite === 'nukibooks') setSearchDraft(nukibooksQuery);
     else if (activeSite === 'mangaraw') setSearchDraft(mangarawQuery);
     else if (activeSite === 'pashalism') setSearchDraft(pashalismQuery);
+    else if (activeSite === 'pokakito') setSearchDraft(pokakitoQuery);
     else if (activeSite === 'hken') setSearchDraft(hkenQuery);
     else if (activeSite === 'minh') setSearchDraft(minhQuery);
     else setSearchDraft('');
@@ -690,6 +724,7 @@ export function SiteBrowserView({
     nukibooksQuery,
     mangarawQuery,
     pashalismQuery,
+    pokakitoQuery,
     hkenQuery,
     minhQuery,
   ]);
@@ -722,6 +757,8 @@ export function SiteBrowserView({
       onLoadMangaraw({ sort: mangarawSort, genre: mangarawGenre, q, page: 1 });
     } else if (activeSite === 'pashalism') {
       onLoadPashalism({ category: pashalismCategory, q, page: 1 });
+    } else if (activeSite === 'pokakito') {
+      onLoadPokakito({ category: '', tag: '', q, page: 1 });
     } else if (activeSite === 'hken') {
       onLoadHken({ mode: hkenMode, q, page: 1 });
     } else if (activeSite === 'minh') {
@@ -986,11 +1023,13 @@ export function SiteBrowserView({
                           ? 'MangaRaw を検索 (2文字以上)...'
                           : activeSite === 'pashalism'
                             ? 'ぱしゃりずむを検索...'
-                            : activeSite === 'hken' || activeSite === 'minh'
-                              ? '小説・体験談を検索...'
-                              : activeSite === 'stripchat'
-                                ? '配信者名・キーワードを検索...'
-                                : '動画を検索（キーワード・品番）...'
+                            : activeSite === 'pokakito'
+                              ? 'ポッカキットを検索 (キーワード)...'
+                              : activeSite === 'hken' || activeSite === 'minh'
+                                ? '小説・体験談を検索...'
+                                : activeSite === 'stripchat'
+                                  ? '配信者名・キーワードを検索...'
+                                  : '動画を検索（キーワード・品番）...'
                 }
                 className="w-56 sm:w-64 rounded-lg border border-zinc-800 bg-[#111520] pl-9 pr-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
               />
@@ -2731,6 +2770,24 @@ export function SiteBrowserView({
                 : '表示できる動画がありません。',
             )}
         </div>
+      )}
+      {/* POKAKITO VIEW */}
+      {activeSite === 'pokakito' && (
+        <PokakitoView
+          apiBaseUrl={apiBaseUrl}
+          cdnBaseUrl={cdnBaseUrl}
+          buildHeaders={buildHeaders}
+          category={pokakitoCategory}
+          tag={pokakitoTag}
+          query={pokakitoQuery}
+          items={pokakitoItems}
+          pagination={pokakitoPagination}
+          loading={loadingPokakito}
+          onLoadList={onLoadPokakito}
+          queue={queue}
+          onEnqueueDownload={onEnqueueDownload}
+          onOpenInMainPlayer={onOpenInMainPlayer}
+        />
       )}
     </section>
   );

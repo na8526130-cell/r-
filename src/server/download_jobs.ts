@@ -37,6 +37,7 @@ import {
   parseXszavDetailFromHtml,
   parseXvideosDetailFromHtml,
 } from './site_parsers.ts';
+import { parsePokakitoDetailFromHtml, parsePokakitoMoviePhpStreams } from './pokakito_resolver.ts';
 import { fetchStripchatDetail } from './stripchat_resolver.ts';
 
 const JOBS_DIR = path.join(os.tmpdir(), 'streamlens_jobs');
@@ -485,6 +486,9 @@ function buildHeadersForUrl(u: string, ua: string): Record<string, string> {
     ) {
       h.Referer = 'https://sadie-shop.site/';
       h.Origin = 'https://sadie-shop.site';
+    } else if (host.includes('po-kaki-to.com')) {
+      h.Referer = 'https://www.po-kaki-to.com/';
+      h.Origin = 'https://www.po-kaki-to.com';
     }
   } catch {
     // ignore invalid URL
@@ -635,6 +639,33 @@ async function runJob(job: InternalDownloadJob): Promise<void> {
           detail = parseJableDetailFromHtml(pageRes.html, pageRes.finalUrl);
         } else if (finalHost.includes('xsz-av.com')) {
           detail = parseXszavDetailFromHtml(pageRes.html, pageRes.finalUrl);
+        } else if (finalHost.includes('po-kaki-to.com')) {
+          const parsedPk = parsePokakitoDetailFromHtml(pageRes.html, pageRes.finalUrl);
+          if (parsedPk.detail.streams.length === 0 && parsedPk.moviePhpUrls.length > 0) {
+            for (const mpUrl of parsedPk.moviePhpUrls.slice(0, 3)) {
+              const mpRes = await fetchTargetPage(mpUrl, {
+                ...job.fetchOpts,
+                allowedHosts: ALL_ALLOWED_SITE_HOSTS,
+              });
+              if (mpRes.ok) {
+                parsedPk.detail.streams.push(...parsePokakitoMoviePhpStreams(mpRes.html, mpRes.finalUrl));
+              }
+            }
+          }
+          detail = {
+            slug: parsedPk.detail.id,
+            code: parsedPk.detail.id.toUpperCase(),
+            title: parsedPk.detail.title,
+            poster: '',
+            duration: '',
+            releaseDate: parsedPk.detail.date ?? '',
+            actresses: [],
+            genres: [],
+            maker: 'po-kaki-to.com',
+            description: '',
+            sourceUrl: pageRes.finalUrl,
+            streams: parsedPk.detail.streams,
+          };
         } else {
           detail = extractStreamsFromHtml(pageRes.html, pageRes.finalUrl);
         }

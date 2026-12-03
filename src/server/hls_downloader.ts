@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { Readable } from 'node:stream';
 import type { Response } from 'express';
 import {
   createAudSafeTsTransmuxer,
@@ -8,6 +9,7 @@ import {
   stripDisguisedTsHeader,
 } from '../utils/tsMp4Transmuxer.ts';
 import { bridgeFetchBinary, DEFAULT_USER_AGENT } from './fetcher.ts';
+import { parsePokakitoMoviePhpStreams } from './pokakito_resolver.ts';
 import { isSafeHttpUrl, validateExternalUrl } from './security.ts';
 import { preprocessStripchatM3u8 } from './stripchat_resolver.ts';
 
@@ -216,7 +218,7 @@ export async function streamHlsDownload(options: {
   isAborted: () => boolean;
 }): Promise<void> {
   const ua = options.userAgent?.trim() || DEFAULT_USER_AGENT;
-  const validated = await validateExternalUrl(options.m3u8Url);
+  let validated = await validateExternalUrl(options.m3u8Url);
   let targetUrl = validated.toString();
 
   const reqHeaders: Record<string, string> = {
@@ -294,6 +296,57 @@ export async function streamHlsDownload(options: {
     ) {
       reqHeaders.Referer = 'https://sadie-shop.site/';
       reqHeaders.Origin = 'https://sadie-shop.site';
+    } else if (targetHost.includes('po-kaki-to.com')) {
+      reqHeaders.Referer = 'https://www.po-kaki-to.com/';
+      reqHeaders.Origin = 'https://www.po-kaki-to.com';
+    }
+  }
+
+  // Resolve po-kaki-to movie.php wrapper pages if passed directly
+  if (validated.hostname.toLowerCase().includes('po-kaki-to.com') && /\/movie\.php$/i.test(validated.pathname)) {
+    const pageRes = await bridgeFetchBinary(targetUrl, reqHeaders, {
+      timeoutSec: 15,
+      maxBytes: 2 * 1024 * 1024,
+    });
+    if (pageRes.ok) {
+      const resolved = parsePokakitoMoviePhpStreams(pageRes.buffer.toString('utf8'), pageRes.finalUrl);
+      if (resolved[0]?.url) {
+        targetUrl = resolved[0].url;
+        validated = await validateExternalUrl(targetUrl);
+      }
+    }
+  }
+
+  // Direct MP4 streaming passthrough
+  if (/\.mp4(\?|$)/i.test(validated.pathname)) {
+    const controller = new AbortController();
+    const checkAbort = setInterval(() => {
+      if (options.isAborted()) controller.abort();
+    }, 500);
+    try {
+      const upstream = await fetch(targetUrl, {
+        headers: reqHeaders,
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+      if (!upstream.ok || !upstream.body) {
+        throw new Error(`MP4取得失敗: HTTP ${upstream.status}`);
+      }
+      const len = upstream.headers.get('content-length');
+      if (len) options.res.setHeader('Content-Length', len);
+      const nodeStream = Readable.fromWeb(
+        upstream.body as Parameters<typeof Readable.fromWeb>[0],
+      );
+      await new Promise<void>((resolve, reject) => {
+        nodeStream.on('error', reject);
+        options.res.on('error', reject);
+        options.res.on('close', resolve);
+        nodeStream.on('end', resolve);
+        nodeStream.pipe(options.res);
+      });
+      return;
+    } finally {
+      clearInterval(checkAbort);
     }
   }
 

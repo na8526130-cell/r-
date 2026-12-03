@@ -830,6 +830,100 @@ function createComprehensiveMockUpstream(state: {
       };
     }
 
+    // 20. ポッカキット (po-kaki-to.com)
+    if (host.includes('po-kaki-to.com')) {
+      if (host.includes('f2-movie.po-kaki-to.com') && u.pathname.includes('movie.php')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+          body: '<html><body><video controls><source src="https://movie2.po-kaki-to.com/41142.mp4" /></video></body></html>',
+        };
+      }
+      if (host.includes('movie2.po-kaki-to.com') && u.pathname.endsWith('.mp4')) {
+        const mp4Payload = Buffer.from('00000018ftypmp42', 'utf8');
+        const rangeHeader = req.headers.Range || req.headers.range || '';
+        const m = rangeHeader.match(/bytes=(\d+)-(\d+)/i);
+        if (m) {
+          const start = Number.parseInt(m[1], 10);
+          const end = Math.min(mp4Payload.length - 1, Number.parseInt(m[2], 10));
+          return {
+            status: 206,
+            headers: {
+              'content-type': 'video/mp4',
+              'content-range': `bytes ${start}-${end}/${mp4Payload.length}`,
+              'accept-ranges': 'bytes',
+            },
+            body: mp4Payload.subarray(start, end + 1),
+          };
+        }
+        return {
+          status: 200,
+          headers: { 'content-type': 'video/mp4', 'accept-ranges': 'bytes' },
+          body: mp4Payload,
+        };
+      }
+      if (u.pathname.includes('/archives/taglist')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+          body: `
+            <html><body>
+              <a href="https://www.po-kaki-to.com/archives/tag/%E3%83%86%E3%82%B9%E3%83%88/">テストタグ</a>
+              <a href="https://www.po-kaki-to.com/archives/tag/ero/">エロ動画</a>
+            </body></html>
+          `,
+        };
+      }
+      if (u.pathname.includes('/archives/41142.html')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+          body: `
+            <html><body>
+              <h1 class="entry-title">ポッカキットテスト記事41142</h1>
+              <span class="entry-date">2026-12-01</span>
+              <div class="post-categories"><a href="/archives/" rel="category tag">エロ</a></div>
+              <div class="tag-links"><a href="https://www.po-kaki-to.com/archives/tag/ero/" rel="tag">エロ動画</a></div>
+              <div class="entry-content">
+                <p>本文のテスト段落です。</p>
+                <img src="http://img.po-kaki-to.com/pic1.jpg" />
+                <iframe src="https://f2-movie.po-kaki-to.com/movie.php?name=41142.mp4"></iframe>
+                <a href="https://f2-movie.po-kaki-to.com/movie.php?name=41142.mp4">動画が見れない方はこちら</a>
+              </div>
+              <ul class="sp-post-shita">
+                <li>
+                  <a href="https://www.po-kaki-to.com/archives/41143.html">
+                    <img src="https://img.po-kaki-to.com/rel1.jpg" />
+                    関連記事41143
+                  </a>
+                </li>
+              </ul>
+            </body></html>
+          `,
+        };
+      }
+      return {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+        body: `
+          <html><body>
+            <div id="content">
+              <div class="post">
+                <h2 class="entry-title"><a href="https://www.po-kaki-to.com/archives/41142.html">ポッカキットテスト記事41142</a></h2>
+                <span class="entry-date">2026-12-01</span>
+                <div class="post-categories"><a href="/archives/" rel="category tag">エロ</a></div>
+                <div class="entry-content">
+                  <img src="https://img.po-kaki-to.com/th41142.jpg" />
+                  <p>記事要約テキスト</p>
+                  <a href="https://f2-movie.po-kaki-to.com/movie.php?name=41142.mp4">動画が見れない方はこちら</a>
+                </div>
+              </div>
+            </div>
+          </body></html>
+        `,
+      };
+    }
+
     return {
       status: 404,
       headers: { 'content-type': 'text/plain' },
@@ -876,6 +970,7 @@ test('1. Build artifacts integrity & exact UI/copy preservation', () => {
     'MangaRaw',
     'ぱしゃりずむ',
     'エロプル',
+    'ポッカキット',
     'エチケン',
     'min-h',
     'おかず共有',
@@ -3232,6 +3327,107 @@ test('19. GAS HLS fast Base64 path & client/server Stripchat Mouflon + TS strip 
   assert.equal(proxySeg.status, 200);
   assert.equal(proxySeg.contentType, 'video/mp4');
   assert.deepEqual(Buffer.from(proxySeg.bodyBase64 || '', 'base64'), fakeFmp4);
+});
+
+test('20. Pokakito (po-kaki-to.com) GAS routes, movie.php resolution, Base64 conversion & Range stream proxy', () => {
+  const state = {
+    njavCalls: 0,
+    hkenSolved: false,
+    cfSolved: false,
+    failNukibooks: false,
+    pashalismEmpty: false,
+    bigListCount: 0,
+  };
+  const pw = 'pokakito-gas-test-pw';
+  const sim = new GasSimulatorEnvironment({
+    initialScriptProperties: {
+      APP_PASSWORD_HASH: makeTestPasswordHash(pw),
+    },
+    upstreamHandler: createComprehensiveMockUpstream(state),
+  });
+  const token = loginInSim(sim, pw);
+  const hdrs = authHeader(token);
+
+  // 1. List endpoint returns Base64 thumbnails
+  const listRes = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/pokakito/list?page=1',
+    headers: hdrs,
+  });
+  assert.equal(listRes.status, 200);
+  assert.equal(listRes.json.ok, true);
+  assert.equal(listRes.json.items.length, 1);
+  assert.equal(listRes.json.items[0].id, '41142');
+  assert.equal(listRes.json.items[0].hasVideo, true);
+  assert.ok(String(listRes.json.items[0].thumbnail).startsWith('data:image/png;base64,'));
+
+  // 2. Tags endpoint
+  const tagsRes = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/pokakito/tags',
+    headers: hdrs,
+  });
+  assert.equal(tagsRes.status, 200);
+  assert.equal(tagsRes.json.ok, true);
+  assert.equal(tagsRes.json.tags.length, 2);
+
+  // 3. Detail endpoint resolves movie.php -> movie2.po-kaki-to.com/41142.mp4 & Base64 images/related
+  const detailRes = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: `/api/sites/pokakito/detail?url=${encodeURIComponent('https://www.po-kaki-to.com/archives/41142.html')}`,
+    headers: hdrs,
+  });
+  assert.equal(detailRes.status, 200);
+  assert.equal(detailRes.json.ok, true);
+  const article = detailRes.json.article;
+  assert.equal(article.title, 'ポッカキットテスト記事41142');
+  assert.equal(article.streams.length, 1);
+  assert.equal(article.streams[0].url, 'https://movie2.po-kaki-to.com/41142.mp4');
+  assert.equal(article.streams[0].type, 'mp4');
+  assert.ok(article.images.length === 1 && String(article.images[0].base64).startsWith('data:image/png;base64,'));
+  assert.ok(article.related.length === 1 && String(article.related[0].thumbnail).startsWith('data:image/png;base64,'));
+
+  // 4. POST /api/manga/pages normalizes http://po-kaki-to.com images to https://
+  const batchRes = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'POST',
+    path: '/api/manga/pages',
+    headers: { 'Content-Type': 'application/json', ...hdrs },
+    body: JSON.stringify({
+      urls: ['http://img.po-kaki-to.com/pic1.jpg'],
+      referer: 'https://www.po-kaki-to.com/',
+    }),
+  });
+  assert.equal(batchRes.status, 200);
+  assert.equal(batchRes.json.ok, true);
+  assert.ok(String(batchRes.json.images[0].base64).startsWith('data:image/png;base64,'));
+
+  // 5. GET /api/video extraction for po-kaki-to.com
+  const videoRes = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: `/api/video?url=${encodeURIComponent('https://www.po-kaki-to.com/archives/41142.html')}`,
+    headers: hdrs,
+  });
+  assert.equal(videoRes.status, 200);
+  assert.equal(videoRes.json.ok, true);
+  assert.equal(videoRes.json.video.streams[0].url, 'https://movie2.po-kaki-to.com/41142.mp4');
+  assert.ok(String(videoRes.json.video.poster).startsWith('data:image/png;base64,'));
+
+  // 6. gasHlsProxy forwards Referer: https://www.po-kaki-to.com/ and Range 206 for MP4 downloads/playback
+  const mp4Range = sim.invokeRpc<{
+    ok: boolean;
+    status: number;
+    contentRange?: string;
+    bodyBase64?: string;
+  }>('gasHlsProxy', {
+    url: 'https://movie2.po-kaki-to.com/41142.mp4',
+    range: 'bytes=0-7',
+  });
+  assert.equal(mp4Range.ok, true);
+  assert.equal(mp4Range.status, 206);
+  assert.equal(mp4Range.contentRange, 'bytes 0-7/16');
+  assert.equal(Buffer.from(mp4Range.bodyBase64 || '', 'base64').toString('utf8'), '00000018');
+  const mp4UpstreamCall = sim.upstreamCallLog.find((c) => c.url.includes('movie2.po-kaki-to.com/41142.mp4'));
+  assert.equal(mp4UpstreamCall?.headers.Referer, 'https://www.po-kaki-to.com/');
 });
 
 async function main() {

@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import { Readable } from 'node:stream';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import fs from 'node:fs';
@@ -103,6 +104,17 @@ import {
   preprocessStripchatM3u8,
   streamStripchatLiveMp4,
 } from './stripchat_resolver.ts';
+import {
+  parsePokakitoDetailFromHtml,
+  parsePokakitoListFromHtml,
+  parsePokakitoMoviePhpStreams,
+  parsePokakitoTagsFromHtml,
+  POKAKITO_ORIGIN,
+} from './pokakito_resolver.ts';
+import {
+  ensureMp4HlsPlaylist,
+  resolveMp4HlsSegmentPath,
+} from './mp4_hls_converter.ts';
 
 const DEFAULT_PASSWORD_HASH =
   'pbkdf2$10000$0f7087c41865c3fd0a1f2cc71db094c8$e36f11398ad5e3153e16e6e6d0485cf3c4c37a93f7d612c64afe8a992058a02a';
@@ -300,6 +312,9 @@ function applyStreamHostHeaders(
     } else if (targetHost.includes('twimg') || targetHost.includes('twrank')) {
       headers.Referer = 'https://twrank.net/';
       headers.Origin = 'https://twrank.net';
+    } else if (targetHost.includes('po-kaki-to.com')) {
+      headers.Referer = 'https://www.po-kaki-to.com/';
+      headers.Origin = 'https://www.po-kaki-to.com';
     }
   } catch {
     // ignore malformed URL
@@ -805,6 +820,7 @@ export function createApiApp(): express.Express {
     if (
       req.method === 'OPTIONS' &&
       (req.path.startsWith('/cdn/') ||
+        req.path.startsWith('/mp4-hls/') ||
         req.path === '/image-proxy' ||
         req.path === '/hls-proxy' ||
         /^\/download-jobs\/[^/]+\/(file|[^/]+\.mp4)$/.test(req.path))
@@ -823,6 +839,7 @@ export function createApiApp(): express.Express {
       req.path === '/hls-proxy' ||
       req.path === '/image-proxy' ||
       req.path.startsWith('/cdn/') ||
+      req.path.startsWith('/mp4-hls/') ||
       /^\/download-jobs\/[^/]+\/(file|[^/]+\.mp4)$/.test(req.path)
     ) {
       next();
@@ -1897,6 +1914,227 @@ export function createApiApp(): express.Express {
       res.status(400).json({
         ok: false,
         error: err instanceof Error ? err.message : 'エロプル画像の解析に失敗しました',
+      });
+    }
+  });
+
+  // 6.5 ポッカキット (https://www.po-kaki-to.com/) — Base64 images + stream video extraction
+  app.get('/api/sites/pokakito/list', async (req: Request, res: Response) => {
+    try {
+      const category = String(req.query.category ?? '').trim();
+      const tag = String(req.query.tag ?? '').trim();
+      const q = String(req.query.q ?? '').trim();
+      const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+
+      let targetUrl = page > 1 ? `${POKAKITO_ORIGIN}/page/${page}` : `${POKAKITO_ORIGIN}/`;
+      if (q) {
+        const base = page > 1 ? `${POKAKITO_ORIGIN}/page/${page}` : `${POKAKITO_ORIGIN}/`;
+        const u = new URL(base);
+        u.searchParams.set('s', q);
+        targetUrl = u.toString();
+      } else if (tag) {
+        const cleanTag = tag.replace(/^\/+|\/+$/g, '');
+        targetUrl =
+          page > 1
+            ? `${POKAKITO_ORIGIN}/archives/tag/${encodeURIComponent(cleanTag)}/page/${page}`
+            : `${POKAKITO_ORIGIN}/archives/tag/${encodeURIComponent(cleanTag)}/`;
+      } else if (category === 'ero') {
+        targetUrl =
+          page > 1
+            ? `${POKAKITO_ORIGIN}/archives/page/${page}`
+            : `${POKAKITO_ORIGIN}/archives/`;
+      } else if (category === 'guro') {
+        targetUrl =
+          page > 1
+            ? `${POKAKITO_ORIGIN}/guro/page/${page}`
+            : `${POKAKITO_ORIGIN}/guro/`;
+      } else if (category === 'ranking') {
+        targetUrl = `${POKAKITO_ORIGIN}/ranking-page`;
+      }
+
+      await respondWithSiteCache(
+        req,
+        res,
+        {
+          cacheKey: `pokakito:list:c=${category}:t=${tag}:q=${q}:p${page}`,
+          ttlMs: 4 * 60 * 1000,
+          staleGraceMs: 25 * 60 * 1000,
+          defaultError: 'ポッカキットの取得に失敗しました',
+        },
+        async () => {
+          const opts = readFetcherOptions(req);
+          const result = await fetchTargetPage(targetUrl, {
+            ...opts,
+            allowedHosts: ['po-kaki-to.com', 'www.po-kaki-to.com'],
+          });
+
+          if (!result.ok) {
+            return {
+              ok: false,
+              status: 200,
+              payload: {
+                ok: false,
+                cloudflareBlocked: result.cloudflareBlocked,
+                error: result.error || 'ポッカキットの取得に失敗しました',
+                targetUrl,
+              },
+            };
+          }
+
+          const parsed = parsePokakitoListFromHtml(result.html, result.finalUrl, page);
+          const items = await attachBase64Thumbnails(parsed.items, 8, `${POKAKITO_ORIGIN}/`);
+
+          return {
+            ok: true,
+            skipCache: items.length === 0 && !q,
+            payload: {
+              ok: true,
+              items,
+              pagination: parsed.pagination,
+            },
+          };
+        },
+      );
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'ポッカキットの取得に失敗しました',
+      });
+    }
+  });
+
+  app.get('/api/sites/pokakito/tags', async (req: Request, res: Response) => {
+    await respondWithSiteCache(
+      req,
+      res,
+      {
+        cacheKey: 'pokakito:tags',
+        ttlMs: 60 * 60 * 1000,
+        staleGraceMs: 6 * 60 * 60 * 1000,
+        defaultError: 'タグ一覧の取得に失敗しました',
+      },
+      async () => {
+        const opts = readFetcherOptions(req);
+        const result = await fetchTargetPage(`${POKAKITO_ORIGIN}/archives/taglist/`, {
+          ...opts,
+          allowedHosts: ['po-kaki-to.com', 'www.po-kaki-to.com'],
+        });
+        if (!result.ok) {
+          return {
+            ok: false,
+            status: 200,
+            payload: { ok: false, error: result.error, tags: [] },
+          };
+        }
+        const tags = parsePokakitoTagsFromHtml(result.html);
+        return {
+          ok: true,
+          skipCache: tags.length === 0,
+          payload: { ok: true, tags },
+        };
+      },
+    );
+  });
+
+  app.get('/api/sites/pokakito/detail', async (req: Request, res: Response) => {
+    try {
+      const rawUrl = String(req.query.url ?? '').trim();
+      if (!rawUrl) {
+        res.status(400).json({ ok: false, error: '記事 URL を指定してください' });
+        return;
+      }
+
+      const validated = await validateExternalUrl(rawUrl, {
+        allowedHosts: ['po-kaki-to.com', 'www.po-kaki-to.com'],
+        requireHttps: true,
+      });
+
+      await respondWithSiteCache(
+        req,
+        res,
+        {
+          cacheKey: `pokakito:detail:${validated.toString()}`,
+          ttlMs: 15 * 60 * 1000,
+          staleGraceMs: 60 * 60 * 1000,
+          defaultError: '記事の解析に失敗しました',
+        },
+        async () => {
+          const opts = readFetcherOptions(req);
+          const result = await fetchTargetPage(validated.toString(), {
+            ...opts,
+            allowedHosts: ['po-kaki-to.com', 'www.po-kaki-to.com'],
+          });
+
+          if (!result.ok) {
+            return {
+              ok: false,
+              status: 200,
+              payload: {
+                ok: false,
+                cloudflareBlocked: result.cloudflareBlocked,
+                error: result.error,
+                targetUrl: validated.toString(),
+              },
+            };
+          }
+
+          const { detail, moviePhpUrls } = parsePokakitoDetailFromHtml(result.html, result.finalUrl);
+
+          // Resolve movie.php fallback pages if needed to extract exact MP4/HLS streams
+          if (moviePhpUrls.length > 0) {
+            const seenUrls = new Set(detail.streams.map((s) => s.url.split('?')[0]));
+            for (const mpUrl of moviePhpUrls.slice(0, 4)) {
+              try {
+                const mpRes = await fetchTargetPage(mpUrl, {
+                  ...opts,
+                  allowedHosts: ['po-kaki-to.com', 'www.po-kaki-to.com'],
+                });
+                if (mpRes.ok) {
+                  const extra = parsePokakitoMoviePhpStreams(mpRes.html, mpRes.finalUrl);
+                  for (const s of extra) {
+                    const key = s.url.split('?')[0];
+                    if (!seenUrls.has(key)) {
+                      seenUrls.add(key);
+                      detail.streams.push({
+                        ...s,
+                        label: `動画 ${detail.streams.length + 1} (${s.type.toUpperCase()})`,
+                      });
+                    }
+                  }
+                }
+              } catch {
+                // ignore failed fallback movie.php fetch
+              }
+            }
+          }
+
+          // Convert initial batch of article images (up to 24) + related thumbnails to Base64
+          const [initialImages, relatedWithBase64] = await Promise.all([
+            detail.imageUrls.length > 0
+              ? fetchImagesAsBase64Batch(detail.imageUrls.slice(0, 24), `${POKAKITO_ORIGIN}/`, 8)
+              : Promise.resolve([]),
+            detail.related.length > 0
+              ? attachBase64Thumbnails(detail.related, 6, `${POKAKITO_ORIGIN}/`)
+              : Promise.resolve([]),
+          ]);
+
+          detail.images = initialImages.filter((img) => Boolean(img.base64));
+          detail.related = relatedWithBase64;
+
+          return {
+            ok: true,
+            skipCache: detail.imageUrls.length === 0 && detail.streams.length === 0,
+            payload: {
+              ok: true,
+              article: detail,
+            },
+          };
+        },
+      );
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : '記事の解析に失敗しました',
       });
     }
   });
@@ -2978,9 +3216,12 @@ export function createApiApp(): express.Express {
       for (const item of rawUrls.slice(0, 20)) {
         if (typeof item !== 'string' || !item.trim()) continue;
         const rawPageUrl = item.trim();
-        const normalizedPageUrl = referer.includes('momon-ga.') || /momon-ga\.(?:com|me)/i.test(rawPageUrl)
-          ? rawPageUrl.replace(/^http:\/\//i, 'https://')
-          : rawPageUrl;
+        const normalizedPageUrl =
+          referer.includes('momon-ga.') ||
+          referer.includes('po-kaki-to.com') ||
+          /momon-ga\.(?:com|me)|po-kaki-to\.com/i.test(rawPageUrl)
+            ? rawPageUrl.replace(/^http:\/\//i, 'https://')
+            : rawPageUrl;
         const validated = await validateExternalUrl(normalizedPageUrl, { requireHttps: true });
         safeUrls.push(validated.toString());
       }
@@ -3260,6 +3501,27 @@ export function createApiApp(): express.Express {
               result.setCookie,
             );
             imgReferer = 'https://jp.pornhub.com/';
+          } else if (finalHost.includes('po-kaki-to.com')) {
+            const parsedPk = parsePokakitoDetailFromHtml(result.html, result.finalUrl);
+            detail = {
+              slug: parsedPk.detail.id,
+              code: parsedPk.detail.id.toUpperCase(),
+              title: parsedPk.detail.title,
+              poster: parsedPk.detail.imageUrls[0] || '',
+              duration: '',
+              releaseDate: parsedPk.detail.date ?? '',
+              actresses: [],
+              genres: parsedPk.detail.categories.map((c) => ({
+                slug: c,
+                name: c,
+                url: `${POKAKITO_ORIGIN}/`,
+              })),
+              maker: 'po-kaki-to.com',
+              description: parsedPk.detail.bodyParagraphs.join(' ').slice(0, 240),
+              sourceUrl: result.finalUrl,
+              streams: parsedPk.detail.streams,
+            };
+            imgReferer = `${POKAKITO_ORIGIN}/`;
           } else {
             detail = extractStreamsFromHtml(result.html, result.finalUrl);
             if (finalHost.includes('missav')) imgReferer = 'https://missav.ws/';
@@ -3325,7 +3587,52 @@ export function createApiApp(): express.Express {
         return;
       }
 
-      const upstream = await bridgeFetchBinary(targetRaw, reqHeaders, {
+      const validatedTarget = await validateExternalUrl(targetRaw, { requireHttps: false });
+      const normalizedTarget = validatedTarget.toString();
+      const targetPathnameLower = validatedTarget.pathname.toLowerCase();
+
+      if (
+        !targetPathnameLower.includes('.m3u8') &&
+        (/\.mp4$/i.test(targetPathnameLower) || Boolean(rangeHeader))
+      ) {
+        const controller = new AbortController();
+        res.on('close', () => controller.abort());
+        const upstreamRes = await fetch(normalizedTarget, {
+          headers: reqHeaders,
+          redirect: 'follow',
+          signal: controller.signal,
+        });
+        if (!upstreamRes.ok || !upstreamRes.body) {
+          res.status(upstreamRes.status || 502).send(`Upstream error: HTTP ${upstreamRes.status}`);
+          return;
+        }
+        const upCt = upstreamRes.headers.get('content-type') || 'video/mp4';
+        const upLen = upstreamRes.headers.get('content-length');
+        const upRange = upstreamRes.headers.get('content-range');
+        const upAcceptRanges = upstreamRes.headers.get('accept-ranges') || 'bytes';
+        res.setHeader('Content-Type', upCt);
+        if (upLen) res.setHeader('Content-Length', upLen);
+        if (upRange) res.setHeader('Content-Range', upRange);
+        res.setHeader('Accept-Ranges', upAcceptRanges);
+        setPublicCdnHeaders(res, {
+          maxAge: 86400,
+          sMaxAge: 604800,
+          immutable: !rangeHeader,
+          etag,
+          exposeHeaders: 'Content-Length, Content-Type, Content-Range, Accept-Ranges, ETag, CF-Cache-Status',
+        });
+        res.status(upstreamRes.status === 206 ? 206 : 200);
+        const nodeStream = Readable.fromWeb(
+          upstreamRes.body as Parameters<typeof Readable.fromWeb>[0],
+        );
+        nodeStream.on('error', () => {
+          if (!res.writableEnded) res.end();
+        });
+        nodeStream.pipe(res);
+        return;
+      }
+
+      const upstream = await bridgeFetchBinary(normalizedTarget, reqHeaders, {
         timeoutSec: 20,
         maxBytes: 20 * 1024 * 1024,
       });
@@ -3403,6 +3710,70 @@ export function createApiApp(): express.Express {
 
   app.get('/api/hls-proxy', handleHlsOrMediaProxy);
   app.get('/api/cdn/media/:filename', handleHlsOrMediaProxy);
+
+  // On-demand MP4 -> HLS (.m3u8 + .ts segments) streaming endpoint
+  app.get('/api/mp4-hls/playlist.m3u8', async (req: Request, res: Response) => {
+    try {
+      const targetRaw = String(req.query.url ?? '').trim();
+      const refRaw = String(req.query.ref ?? '').trim();
+      if (!targetRaw) {
+        res.status(400).send('Missing url parameter');
+        return;
+      }
+
+      const validated = await validateExternalUrl(targetRaw);
+      const validatedRef = refRaw
+        ? `${(await validateExternalUrl(refRaw)).origin}/`
+        : undefined;
+
+      const ua = req.header('x-custom-ua') || DEFAULT_USER_AGENT;
+      const reqHeaders: Record<string, string> = {
+        'User-Agent': ua,
+        Accept: '*/*',
+      };
+      const customCookie = req.header('x-custom-cookie');
+      if (customCookie) {
+        reqHeaders.Cookie = customCookie;
+      }
+      applyStreamHostHeaders(reqHeaders, validated.toString(), validatedRef);
+
+      const { playlistText } = await ensureMp4HlsPlaylist({
+        url: validated.toString(),
+        referer: validatedRef,
+        headers: reqHeaders,
+      });
+
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Type');
+      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, no-cache');
+      res.send(playlistText);
+    } catch (err) {
+      res
+        .status(502)
+        .send(err instanceof Error ? err.message : 'MP4 to HLS conversion error');
+    }
+  });
+
+  app.get('/api/mp4-hls/seg/:jobKey/:segFile', (req: Request, res: Response) => {
+    const jobKey = String(req.params.jobKey ?? '').trim();
+    const segFile = String(req.params.segFile ?? '').trim();
+    const segPath = resolveMp4HlsSegmentPath(jobKey, segFile);
+    if (!segPath || !fs.existsSync(segPath)) {
+      res.status(404).send('Segment not found');
+      return;
+    }
+
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Content-Type', 'video/mp2t');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    const stream = fs.createReadStream(segPath);
+    stream.on('error', () => {
+      if (!res.headersSent) res.status(404).send('Segment read error');
+      else if (!res.writableEnded) res.end();
+    });
+    stream.pipe(res);
+  });
 
   // Stripchat progressive fragmented MP4 live stream for native HTML5 <video>
   app.get('/api/cdn/stripchat-live/:streamName.mp4', async (req: Request, res: Response) => {
@@ -3761,6 +4132,7 @@ export function createApiApp(): express.Express {
           referer = 'https://mangaraw.co.uk/';
         else if (h.includes('doppiocdn.') || h.includes('stripchat.') || h.includes('strpst.com'))
           referer = 'https://stripchat.com/';
+        else if (h.includes('po-kaki-to.com')) referer = 'https://www.po-kaki-to.com/';
       }
 
       type ProxyFetchResult =

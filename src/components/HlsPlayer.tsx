@@ -173,6 +173,17 @@ export function HlsPlayer({
     if (activeStream.url.startsWith('/api/')) {
       return buildCdnMediaUrl(activeStream.url, { apiBaseUrl, cdnBaseUrl });
     }
+    if (
+      engine === 'hls' &&
+      activeStream.type === 'mp4' &&
+      !isGasRuntime(apiBaseUrl)
+    ) {
+      const refParam = activeStream.referer ? `&ref=${encodeURIComponent(activeStream.referer)}` : '';
+      return buildCdnMediaUrl(
+        `/api/mp4-hls/playlist.m3u8?url=${encodeURIComponent(activeStream.url)}${refParam}`,
+        { apiBaseUrl, cdnBaseUrl },
+      );
+    }
     if (engine === 'html5' && activeStream.type === 'hls') {
       const stripchatMatch = activeStream.url.match(
         /^https:\/\/edge-hls\.doppiocdn\.(?:media|org)\/hls\/([a-zA-Z0-9_-]{1,64})\/(?:master\/)?/i,
@@ -221,8 +232,11 @@ export function HlsPlayer({
   useEffect(() => {
     triedStreamIndicesRef.current = new Set([0]);
     setSelectedStreamIndex(0);
-    setEngine(streams[0]?.type === 'mp4' ? 'html5' : 'hls');
-  }, [streams]);
+    const first = streams[0];
+    const shouldDefaultHtml5 =
+      Boolean(first?.type === 'mp4' && (first.url.startsWith('/api/') || isGasRuntime(apiBaseUrl)));
+    setEngine(shouldDefaultHtml5 ? 'html5' : 'hls');
+  }, [streams, apiBaseUrl]);
 
   useEffect(() => {
     if (!activeStream) {
@@ -235,7 +249,9 @@ export function HlsPlayer({
       const hlsFallback = streams.find((s) => s.type === 'hls')?.url ?? '';
       setDownloadTargetUrl(activeStream.url.startsWith('/api/') ? hlsFallback : activeStream.url);
       setVariants([]);
-      setEngine('html5');
+      if (activeStream.url.startsWith('/api/') || isGasRuntime(apiBaseUrl)) {
+        setEngine('html5');
+      }
       return;
     }
     setDownloadTargetUrl(activeStream.url);
@@ -292,13 +308,20 @@ export function HlsPlayer({
     }
 
     const isDirectStreamMp4 =
-      (activeStream?.type === 'mp4' && !playbackUrl.includes('/api/hls-proxy')) ||
+      (activeStream?.type === 'mp4' &&
+        engine !== 'hls' &&
+        !playbackUrl.includes('/api/hls-proxy') &&
+        !playbackUrl.includes('/api/mp4-hls/')) ||
       playbackUrl.includes('/api/cdn/stripchat-live/');
     const useNativeHtml5 =
       engine === 'html5' || isDirectStreamMp4 || !Hls.isSupported();
 
     if (!useNativeHtml5 && Hls.isSupported()) {
-      setStatusMessage('HLSマニフェストを読み込み中...');
+      setStatusMessage(
+        playbackUrl.includes('/api/mp4-hls/')
+          ? 'MP4をHLS変換・読み込み中...'
+          : 'HLSマニフェストを読み込み中...',
+      );
       const isGas = isGasRuntime(apiBaseUrl);
       let networkRecoveryAttempts = 0;
       const hls = new Hls({
@@ -657,41 +680,44 @@ export function HlsPlayer({
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-zinc-800/80 bg-[#111520] px-4 py-3">
         <div className="flex flex-wrap items-center gap-3">
           {/* Playback Engine Selector: HLS or HTML5 */}
-          <div
-            className="inline-flex items-center rounded-lg border border-zinc-700/80 bg-[#0A0D14] p-0.5"
-            role="group"
-            aria-label="再生エンジン選択"
-          >
-            <button
-              type="button"
-              onClick={() => {
-                if (activeStream?.type === 'mp4') {
-                  const hlsIdx = streams.findIndex((s) => s.type === 'hls');
-                  if (hlsIdx >= 0) {
-                    setSelectedStreamIndex(hlsIdx);
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-zinc-400 whitespace-nowrap">再生方法</span>
+            <div
+              className="inline-flex items-center rounded-lg border border-zinc-700/80 bg-[#0A0D14] p-0.5"
+              role="group"
+              aria-label="再生エンジン選択"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeStream?.type === 'mp4') {
+                    const hlsIdx = streams.findIndex((s) => s.type === 'hls');
+                    if (hlsIdx >= 0) {
+                      setSelectedStreamIndex(hlsIdx);
+                    }
                   }
-                }
-                setEngine('hls');
-              }}
-              className={`rounded-md px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                engine === 'hls'
-                  ? 'bg-rose-600 text-white'
-                  : 'text-zinc-400 hover:text-zinc-100'
-              }`}
-            >
-              HLS
-            </button>
-            <button
-              type="button"
-              onClick={() => setEngine('html5')}
-              className={`rounded-md px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                engine === 'html5'
-                  ? 'bg-rose-600 text-white'
-                  : 'text-zinc-400 hover:text-zinc-100'
-              }`}
-            >
-              HTML5
-            </button>
+                  setEngine('hls');
+                }}
+                className={`rounded-md px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  engine === 'hls'
+                    ? 'bg-rose-600 text-white'
+                    : 'text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                HLS
+              </button>
+              <button
+                type="button"
+                onClick={() => setEngine('html5')}
+                className={`rounded-md px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  engine === 'html5'
+                    ? 'bg-rose-600 text-white'
+                    : 'text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                HTML5
+              </button>
+            </div>
           </div>
 
           {streams.length > 1 && (

@@ -34,6 +34,7 @@ import type {
   NovelCardItem,
   NovelDetail,
   PaginationInfo,
+  PokakitoArticleItem,
   SiteId,
   SourceSite,
   VideoCardItem,
@@ -221,6 +222,15 @@ export default function App() {
   const [eropuruItems, setEropuruItems] = useState<MangaCardItem[]>([]);
   const [eropuruPagination, setEropuruPagination] = useState<PaginationInfo>(EMPTY_PAGINATION);
   const [loadingEropuru, setLoadingEropuru] = useState(false);
+
+  // pokakito state
+  const [pokakitoLoaded, setPokakitoLoaded] = useState(false);
+  const [pokakitoCategory, setPokakitoCategory] = useState('');
+  const [pokakitoTag, setPokakitoTag] = useState('');
+  const [pokakitoQuery, setPokakitoQuery] = useState('');
+  const [pokakitoItems, setPokakitoItems] = useState<PokakitoArticleItem[]>([]);
+  const [pokakitoPagination, setPokakitoPagination] = useState<PaginationInfo>(EMPTY_PAGINATION);
+  const [loadingPokakito, setLoadingPokakito] = useState(false);
 
   // h-ken.net/txt state
   const [hkenLoaded, setHkenLoaded] = useState(false);
@@ -1322,6 +1332,58 @@ export default function App() {
     [fetchCachedApiJson],
   );
 
+  const loadPokakito = useCallback(
+    async (opts: {
+      category?: string;
+      tag?: string;
+      q?: string;
+      page?: number;
+      refresh?: boolean;
+    }) => {
+      const category = opts.category ?? '';
+      const tag = (opts.tag ?? '').trim();
+      const q = (opts.q ?? '').trim();
+      const page = opts.page ?? 1;
+      setPokakitoLoaded(true);
+      setPokakitoCategory(category);
+      setPokakitoTag(tag);
+      setPokakitoQuery(q);
+      setLoadingPokakito(true);
+      setCfBlock(null);
+      setErrorMessage('');
+
+      try {
+        const params = new URLSearchParams({ page: String(page) });
+        if (category) params.set('category', category);
+        if (tag) params.set('tag', tag);
+        if (q) params.set('q', q);
+        if (opts.refresh) params.set('refresh', '1');
+        const { ok, data } = await fetchCachedApiJson(
+          `/api/sites/pokakito/list?${params.toString()}`,
+          Boolean(opts.refresh),
+          5 * 60 * 1000,
+        );
+        if (!ok || !data.ok) {
+          if (data.cloudflareBlocked) {
+            setCfBlock({ message: data.error, targetUrl: data.targetUrl });
+          } else {
+            setErrorMessage(data.error || 'ポッカキットの取得に失敗しました');
+          }
+          return;
+        }
+        setPokakitoItems(data.items ?? []);
+        setPokakitoPagination(
+          data.pagination ?? { currentPage: page, hasNext: false, hasPrev: page > 1 },
+        );
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'ポッカキットの通信に失敗しました');
+      } finally {
+        setLoadingPokakito(false);
+      }
+    },
+    [fetchCachedApiJson],
+  );
+
   const ensureSiteLoaded = useCallback(
     (site: SiteId, forceReload = false) => {
       if (site === 'missav' && (!missavLoaded || forceReload)) {
@@ -1378,6 +1440,14 @@ export default function App() {
         void loadHken({ mode: hkenMode, q: hkenQuery, page: hkenPagination.currentPage || 1, refresh: forceReload });
       } else if (site === 'minh' && (!minhLoaded || forceReload)) {
         void loadMinh({ category: minhCategory, q: minhQuery, page: minhPagination.currentPage || 1, refresh: forceReload });
+      } else if (site === 'pokakito' && (!pokakitoLoaded || forceReload)) {
+        void loadPokakito({
+          category: pokakitoCategory,
+          tag: pokakitoTag,
+          q: pokakitoQuery,
+          page: pokakitoPagination.currentPage || 1,
+          refresh: forceReload,
+        });
       } else if (site === 'njavtv' && (!njavLoaded || forceReload)) {
         if (forceReload && njavQuery) {
           void searchNjav(njavQuery, njavPagination.currentPage || 1, njavSort, true);
@@ -1448,6 +1518,11 @@ export default function App() {
       minhCategory,
       minhQuery,
       minhPagination.currentPage,
+      pokakitoLoaded,
+      pokakitoCategory,
+      pokakitoTag,
+      pokakitoQuery,
+      pokakitoPagination.currentPage,
       njavLoaded,
       njavQuery,
       njavSelectedGenre,
@@ -1468,6 +1543,7 @@ export default function App() {
       loadEropuru,
       loadHken,
       loadMinh,
+      loadPokakito,
       loadNjavGenres,
       searchNjav,
       loadNjavGenreVideos,
@@ -2061,6 +2137,21 @@ export default function App() {
             loadingMinh={loadingMinh}
             onLoadMinh={(opts) => void loadMinh(opts)}
             onOpenNovel={(site, item) => void openNovel(site, item)}
+            pokakitoCategory={pokakitoCategory}
+            pokakitoTag={pokakitoTag}
+            pokakitoQuery={pokakitoQuery}
+            pokakitoItems={pokakitoItems}
+            pokakitoPagination={pokakitoPagination}
+            loadingPokakito={loadingPokakito}
+            onLoadPokakito={(opts) => void loadPokakito(opts)}
+            buildHeaders={buildHeaders}
+            onEnqueueDownload={downloadManager.enqueueDownload}
+            onOpenInMainPlayer={(detail) => {
+              setErrorMessage('');
+              setCfBlock(null);
+              setActiveVideo(detail);
+              setActiveTab('player');
+            }}
             cfBlock={cfBlock}
             errorMessage={errorMessage}
             onNavigateTab={(tab) => setActiveTab(tab)}

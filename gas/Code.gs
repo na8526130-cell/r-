@@ -17703,7 +17703,13 @@ var __StreamLensGas = (() => {
     "www.stripchat.com",
     "stripchat.app",
     "stripchat.nl",
-    "stripchatgirls.com"
+    "stripchatgirls.com",
+    "po-kaki-to.com",
+    "www.po-kaki-to.com",
+    "img.po-kaki-to.com",
+    "movie.po-kaki-to.com",
+    "movie2.po-kaki-to.com",
+    "f2-movie.po-kaki-to.com"
   ];
   function fetchTargetPage(targetUrl, options = {}) {
     var _a5, _b, _c, _d, _e, _f, _g, _h, _i, _j;
@@ -22216,6 +22222,382 @@ var __StreamLensGas = (() => {
     };
   }
 
+  // src/server/pokakito_resolver.ts
+  var POKAKITO_ORIGIN = "https://www.po-kaki-to.com";
+  var ICON_OR_AD_URL_RE = /(?:comment_icon|icon_comment|pkads|ad-nex|smac-ad|bance\.jp|glssp\.net|assistads|counter\.js|wp-content\/uploads\/imgs\/|1795755727\.jpg)/i;
+  var VIDEO_HINT_RE = /(?:動画|ハメ撮り|流出|movie|mp4|撮影|生配信)/i;
+  function normalizePokakitoUrl(raw, base = POKAKITO_ORIGIN) {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("data:")) return "";
+    try {
+      const abs = new URL(trimmed, base);
+      if (abs.hostname.toLowerCase().endsWith("po-kaki-to.com") && abs.protocol === "http:") {
+        abs.protocol = "https:";
+      }
+      const str = abs.toString();
+      return isSafeHttpUrl(str) ? str : "";
+    } catch (e) {
+      return "";
+    }
+  }
+  function extractArticleId(url, fallbackIdx) {
+    const m = url.match(/\/([^/?#]+?)\.html(?:$|[?#])/i);
+    if (m == null ? void 0 : m[1]) return m[1];
+    const tail = url.split("/").filter(Boolean).pop();
+    return tail || `pk-${fallbackIdx + 1}`;
+  }
+  function normalizeThumbnailUrl(raw) {
+    const abs = normalizePokakitoUrl(raw);
+    if (!abs || ICON_OR_AD_URL_RE.test(abs)) return "";
+    return abs;
+  }
+  function normalizeVideoDedupeKey(rawUrl) {
+    try {
+      const u = new URL(rawUrl);
+      return `${u.origin}${u.pathname}`;
+    } catch (e) {
+      return rawUrl.split("?")[0];
+    }
+  }
+  function detectMediaTypeByPathname(rawUrl) {
+    var _a5;
+    try {
+      const u = new URL(rawUrl, POKAKITO_ORIGIN);
+      const p = u.pathname.toLowerCase();
+      if (/\.mp4$/i.test(p)) return "mp4";
+      if (/\.m3u8$/i.test(p)) return "hls";
+      return null;
+    } catch (e) {
+      const pathOnly = (_a5 = rawUrl.split(/[?#]/)[0]) != null ? _a5 : "";
+      if (/\.mp4$/i.test(pathOnly)) return "mp4";
+      if (/\.m3u8$/i.test(pathOnly)) return "hls";
+      return null;
+    }
+  }
+  function parsePokakitoListFromHtml(html3, _currentUrl, currentPage = 1) {
+    const $2 = load(html3);
+    const items = [];
+    const seen = /* @__PURE__ */ new Set();
+    $2("#content .post, #main .post").each((_idx, el) => {
+      var _a5;
+      const $post = $2(el);
+      const $titleLink = $post.find("h2.entry-title a, h1.entry-title a, .entry-title a").first();
+      const href = (_a5 = $titleLink.attr("href")) != null ? _a5 : "";
+      const absUrl = normalizePokakitoUrl(href);
+      if (!absUrl || !/\.html(?:$|[?#])/i.test(absUrl) || seen.has(absUrl)) return;
+      const title = ($titleLink.text() || $titleLink.attr("title") || "").replace(/\s+/g, " ").trim();
+      if (!title) return;
+      const categories = [];
+      $post.find('.post-categories a, .cat-links a, a[rel="category tag"]').each((_i, catEl) => {
+        const cat = $2(catEl).text().trim();
+        if (cat && !categories.includes(cat)) categories.push(cat);
+      });
+      const date = $post.find(".entry-date").first().text().replace(/\s+/g, " ").trim() || void 0;
+      const commentText = $post.find('.entry-comment-count a, a[href*="#comments"]').first().text().trim();
+      const commentMatch = commentText.match(/(\d+)/);
+      const commentCount = commentMatch == null ? void 0 : commentMatch[1];
+      const $contentClone = $post.find(".entry-content").first().clone();
+      $contentClone.find("ul.sp-post-shita, .pc-contents-bottom, .nnnnn, .entry-footer, .pkad, .pkt-adw, script, style").remove();
+      let thumbnail = "";
+      $contentClone.find("img").each((_i, imgEl) => {
+        if (thumbnail) return;
+        const $img = $2(imgEl);
+        if ($img.hasClass("pict")) return;
+        const rawSrc = $img.attr("data-src") || $img.attr("data-lazy-src") || $img.attr("data-original") || $img.attr("src") || "";
+        const candidate = normalizeThumbnailUrl(rawSrc);
+        if (candidate) thumbnail = candidate;
+      });
+      const hasVideo = $contentClone.find('video, source[src*=".mp4"], a[href*="movie.php"], a[href*=".mp4"]').length > 0 || VIDEO_HINT_RE.test(title);
+      const excerpt = $contentClone.text().replace(/動画が見れない方はこちら/g, "").replace(/https?:\/\/\S+/g, "").replace(/\s+/g, " ").trim().slice(0, 140);
+      seen.add(absUrl);
+      items.push({
+        id: extractArticleId(absUrl, items.length),
+        title,
+        url: absUrl,
+        thumbnail,
+        date,
+        categories,
+        commentCount,
+        hasVideo,
+        excerpt: excerpt || void 0
+      });
+    });
+    if (items.length === 0) {
+      $2("section.tp-grid > .tp-card, .tp-grid .tp-card").each((_idx, el) => {
+        var _a5;
+        const $card = $2(el);
+        const $link = $card.find('a.tp-card-link, a[href*=".html"]').first();
+        const absUrl = normalizePokakitoUrl((_a5 = $link.attr("href")) != null ? _a5 : "");
+        if (!absUrl || !/\.html(?:$|[?#])/i.test(absUrl) || seen.has(absUrl)) return;
+        const title = ($card.find(".tp-card-title, h2, h3").first().text() || $link.attr("title") || "").replace(/\s+/g, " ").trim();
+        if (!title) return;
+        const $img = $card.find("img").first();
+        const rawSrc = $img.attr("data-src") || $img.attr("src") || "";
+        const thumbnail = normalizeThumbnailUrl(rawSrc);
+        const pvText = $card.find(".tp-card-pv").first().text().replace(/\s+/g, " ").trim();
+        const ccText = $card.find(".tp-card-cc").first().text().replace(/\s+/g, " ").trim();
+        const pvCount = pvText ? pvText.replace(/^PV\s*/i, "").trim() : void 0;
+        const ccMatch = ccText.match(/(\d+)/);
+        const commentCount = ccMatch == null ? void 0 : ccMatch[1];
+        const categories = [];
+        if (absUrl.includes("/guro/")) categories.push("\u30B0\u30ED");
+        else if (absUrl.includes("/archives/")) categories.push("\u30A8\u30ED");
+        seen.add(absUrl);
+        items.push({
+          id: extractArticleId(absUrl, items.length),
+          title,
+          url: absUrl,
+          thumbnail,
+          categories,
+          commentCount,
+          pvCount,
+          hasVideo: VIDEO_HINT_RE.test(title)
+        });
+      });
+    }
+    if (items.length === 0) {
+      $2('a[href*=".html"]').each((_idx, el) => {
+        var _a5;
+        if (items.length >= 40) return;
+        const $a = $2(el);
+        const absUrl = normalizePokakitoUrl((_a5 = $a.attr("href")) != null ? _a5 : "");
+        if (!absUrl || !/\/(?:archives|guro)\/[^/?#]+\.html/i.test(absUrl) || seen.has(absUrl)) return;
+        const $img = $a.find("img").first();
+        if ($img.length === 0) return;
+        const title = ($a.text() || $img.attr("alt") || "").replace(/\s+/g, " ").trim();
+        if (!title) return;
+        const thumbnail = normalizeThumbnailUrl($img.attr("data-src") || $img.attr("src") || "");
+        const categories = [];
+        if (absUrl.includes("/guro/")) categories.push("\u30B0\u30ED");
+        else if (absUrl.includes("/archives/")) categories.push("\u30A8\u30ED");
+        seen.add(absUrl);
+        items.push({
+          id: extractArticleId(absUrl, items.length),
+          title,
+          url: absUrl,
+          thumbnail,
+          categories,
+          hasVideo: VIDEO_HINT_RE.test(title)
+        });
+      });
+    }
+    let hasNext = $2('.wp-pagenavi a.nextpostslink, a.next, link[rel="next"], a:contains("\u6B21\u306E\u30DA\u30FC\u30B8"), a:contains("\u6B21 \xBB")').length > 0;
+    let maxPage = currentPage;
+    $2('a[href*="/page/"]').each((_i, el) => {
+      var _a5;
+      const href = (_a5 = $2(el).attr("href")) != null ? _a5 : "";
+      if (href.includes("ranking-page")) return;
+      const pm = href.match(/\/page\/(\d+)/);
+      if (pm) {
+        const p = Number.parseInt(pm[1], 10);
+        if (Number.isFinite(p) && p > maxPage) maxPage = p;
+        if (Number.isFinite(p) && p > currentPage) hasNext = true;
+      }
+    });
+    return {
+      items,
+      pagination: {
+        currentPage,
+        hasNext,
+        hasPrev: currentPage > 1,
+        totalPages: maxPage > currentPage ? maxPage : void 0
+      }
+    };
+  }
+  function parsePokakitoDetailFromHtml(html3, sourceUrl) {
+    const $2 = load(html3);
+    const rawTitle = ($2("h1.entry-title, h2.entry-title").first().text() || $2('meta[property="og:title"]').attr("content") || $2("title").text() || "\u8A18\u4E8B").replace(/\s*[-|]\s*ポッカキット.*$/i, "").replace(/\s+/g, " ").trim();
+    const date = $2(".entry-date").first().text().replace(/\s+/g, " ").trim() || void 0;
+    const categories = [];
+    $2('.post-categories a, .cat-links a, a[rel="category tag"]').each((_i, el) => {
+      const t = $2(el).text().trim();
+      if (t && !categories.includes(t)) categories.push(t);
+    });
+    if (categories.length === 0) {
+      if (sourceUrl.includes("/guro/")) categories.push("\u30B0\u30ED");
+      else if (sourceUrl.includes("/archives/")) categories.push("\u30A8\u30ED");
+    }
+    const tags = [];
+    $2('.tag-links a, .post-tags a, a[rel="tag"], a[href*="/archives/tag/"]').each((_i, el) => {
+      if ($2(el).closest("#secondary, #primary, aside, .widget-area").length > 0) return;
+      const t = $2(el).text().trim();
+      if (t && !tags.includes(t) && tags.length < 24) tags.push(t);
+    });
+    const related = [];
+    const seenRelated = /* @__PURE__ */ new Set();
+    $2('ul.sp-post-shita a[href*=".html"], .related-posts a[href*=".html"]').each((_i, el) => {
+      var _a5;
+      if (related.length >= 6) return;
+      const $a = $2(el);
+      const absUrl = normalizePokakitoUrl((_a5 = $a.attr("href")) != null ? _a5 : "");
+      if (!absUrl || absUrl === sourceUrl || seenRelated.has(absUrl) || absUrl.includes("41149-2.html")) {
+        return;
+      }
+      const $img = $a.find("img").first();
+      const rawThumb = $img.attr("data-src") || $img.attr("src") || "";
+      const thumb = normalizeThumbnailUrl(rawThumb);
+      const relTitle = ($a.text() || $img.attr("alt") || "").replace(/\s+/g, " ").trim();
+      if (!relTitle || !thumb) return;
+      seenRelated.add(absUrl);
+      related.push({
+        id: extractArticleId(absUrl, related.length),
+        title: relTitle,
+        url: absUrl,
+        thumbnail: thumb,
+        categories: absUrl.includes("/guro/") ? ["\u30B0\u30ED"] : ["\u30A8\u30ED"],
+        hasVideo: VIDEO_HINT_RE.test(relTitle)
+      });
+    });
+    const $rawContent = $2(".entry-content").first();
+    const $content = ($rawContent.length > 0 ? $rawContent : $2("article, .post").first()).clone();
+    $content.find(
+      "ul.sp-post-shita, .pc-contents-bottom, .nnnnn, .entry-footer, .pkad, .pkt-adw, script, style, noscript, .r88t2"
+    ).remove();
+    const streams = [];
+    const seenStreamKeys = /* @__PURE__ */ new Set();
+    const moviePhpUrls = [];
+    const addStream = (rawUrl, type, label) => {
+      const abs = normalizePokakitoUrl(rawUrl, sourceUrl);
+      if (!abs) return;
+      if (/\/movie\.php(?:$|\?)/i.test(abs)) return;
+      const key = normalizeVideoDedupeKey(abs);
+      if (seenStreamKeys.has(key)) return;
+      seenStreamKeys.add(key);
+      const indexNum = streams.length + 1;
+      streams.push({
+        label: label || `\u52D5\u753B ${indexNum} (${type.toUpperCase()})`,
+        quality: type === "hls" ? "HLS" : "MP4",
+        url: abs,
+        type,
+        sourceType: type === "hls" ? "master" : "direct",
+        referer: `${POKAKITO_ORIGIN}/`
+      });
+    };
+    $content.find("video, video source").each((_i, el) => {
+      var _a5;
+      const src = (_a5 = $2(el).attr("src")) != null ? _a5 : "";
+      if (!src) return;
+      const detected = detectMediaTypeByPathname(src);
+      addStream(src, detected === "hls" ? "hls" : "mp4");
+    });
+    $content.find("a[href], iframe[src]").each((_i, el) => {
+      const href = ($2(el).attr("href") || $2(el).attr("src") || "").trim();
+      if (!href) return;
+      const detected = detectMediaTypeByPathname(href);
+      if (detected === "mp4") {
+        addStream(href, "mp4");
+      } else if (detected === "hls") {
+        addStream(href, "hls");
+      } else if (/movie\.php\?name=/i.test(href)) {
+        const absPhp = normalizePokakitoUrl(href, sourceUrl);
+        if (absPhp && !moviePhpUrls.includes(absPhp)) {
+          moviePhpUrls.push(absPhp);
+        }
+      }
+    });
+    const cleanedHtml = $content.html() || "";
+    const streamScanRe = /(https?:\/\/[^\s"'<>\\?]+\.(?:mp4|m3u8)(?:\?[^\s"'<>\\]*)?)/gi;
+    let sm;
+    while ((sm = streamScanRe.exec(cleanedHtml)) !== null) {
+      const candidate = sm[1].replace(/&amp;/g, "&");
+      const detected = detectMediaTypeByPathname(candidate);
+      if (detected) {
+        addStream(candidate, detected);
+      }
+    }
+    const imageUrls = [];
+    const seenImgs = /* @__PURE__ */ new Set();
+    $content.find("img").each((_i, el) => {
+      var _a5;
+      const $img = $2(el);
+      if ($img.hasClass("pict")) return;
+      const rawSrc = $img.attr("data-src") || $img.attr("data-lazy-src") || $img.attr("data-original") || $img.attr("src") || "";
+      const abs = normalizeThumbnailUrl(rawSrc);
+      if (!abs || seenImgs.has(abs)) return;
+      const parentHref = normalizeThumbnailUrl((_a5 = $img.parent("a").attr("href")) != null ? _a5 : "");
+      const bestUrl = parentHref && /\.(?:jpg|jpeg|png|webp|gif|avif)(?:\?|$)/i.test(parentHref) ? parentHref : abs;
+      if (!seenImgs.has(bestUrl)) {
+        seenImgs.add(bestUrl);
+        imageUrls.push(bestUrl);
+      }
+    });
+    const $textClone = $content.clone();
+    $textClone.find('video, iframe, a[href*="movie.php"], a[href*=".mp4"]').remove();
+    const rawText = $textClone.html() || "";
+    const withBreaks = rawText.replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div|li|h\d)>/gi, "\n");
+    const plainText = load(`<div>${withBreaks}</div>`)("div").text();
+    const bodyParagraphs = plainText.split(/\n+/).map((line) => line.replace(/\s+/g, " ").trim()).filter(
+      (line) => line.length > 0 && line !== "\u52D5\u753B\u304C\u898B\u308C\u306A\u3044\u65B9\u306F\u3053\u3061\u3089" && !/^https?:\/\/movie/i.test(line)
+    ).slice(0, 60);
+    return {
+      detail: {
+        id: extractArticleId(sourceUrl, 0),
+        title: rawTitle,
+        url: sourceUrl,
+        date,
+        categories,
+        tags,
+        bodyParagraphs,
+        imageUrls,
+        images: [],
+        streams,
+        related,
+        referer: `${POKAKITO_ORIGIN}/`
+      },
+      moviePhpUrls
+    };
+  }
+  function parsePokakitoMoviePhpStreams(html3, sourceUrl) {
+    const $2 = load(html3);
+    const streams = [];
+    const seen = /* @__PURE__ */ new Set();
+    const pushUrl = (raw) => {
+      const abs = normalizePokakitoUrl(raw, sourceUrl);
+      if (!abs || /\/movie\.php(?:$|\?)/i.test(abs)) return;
+      const detected = detectMediaTypeByPathname(abs);
+      if (!detected) return;
+      const key = normalizeVideoDedupeKey(abs);
+      if (seen.has(key)) return;
+      seen.add(key);
+      streams.push({
+        label: `\u52D5\u753B (${detected === "hls" ? "HLS" : "MP4"})`,
+        quality: detected === "hls" ? "HLS" : "MP4",
+        url: abs,
+        type: detected,
+        sourceType: detected === "hls" ? "master" : "direct",
+        referer: `${POKAKITO_ORIGIN}/`
+      });
+    };
+    $2("video, video source").each((_i, el) => {
+      var _a5;
+      const src = (_a5 = $2(el).attr("src")) != null ? _a5 : "";
+      if (src) pushUrl(src);
+    });
+    const scanRe = /(https?:\/\/[^\s"'<>?]+\.(?:mp4|m3u8)(?:\?[^\s"'<>]*)?)/gi;
+    let m;
+    while ((m = scanRe.exec(html3)) !== null) {
+      pushUrl(m[1]);
+    }
+    return streams;
+  }
+  function parsePokakitoTagsFromHtml(html3) {
+    const $2 = load(html3);
+    const tags = [];
+    const seen = /* @__PURE__ */ new Set();
+    $2('a[href*="/archives/tag/"]').each((_i, el) => {
+      var _a5;
+      const $a = $2(el);
+      const name = $a.text().replace(/\s+/g, " ").trim();
+      const absUrl = normalizePokakitoUrl((_a5 = $a.attr("href")) != null ? _a5 : "");
+      if (!name || !absUrl || seen.has(name)) return;
+      const m = absUrl.match(/\/archives\/tag\/([^/?#]+)/i);
+      const slug = (m == null ? void 0 : m[1]) ? decodeURIComponent(m[1]) : name;
+      seen.add(name);
+      tags.push({ name, slug, url: absUrl });
+    });
+    return tags;
+  }
+
   // src/server/okazu_shared.ts
   var __defProp7 = Object.defineProperty;
   var __defProps4 = Object.defineProperties;
@@ -23354,6 +23736,9 @@ var __StreamLensGas = (() => {
       } else if (targetHost.includes("doppiocdn.") || targetHost.includes("stripchat.") || targetHost.includes("strpst.com")) {
         headers.Referer = "https://stripchat.com/";
         headers.Origin = "https://stripchat.com";
+      } else if (targetHost.includes("po-kaki-to.com")) {
+        headers.Referer = "https://www.po-kaki-to.com/";
+        headers.Origin = "https://www.po-kaki-to.com";
       }
     } catch (e) {
     }
@@ -23593,7 +23978,7 @@ var __StreamLensGas = (() => {
     }
   }
   function gasApiDispatch(req) {
-    var _a5, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t, _u, _v, _w, _x, _y, _z, _A, _B, _C, _D, _E, _F, _G, _H, _I, _J, _K, _L, _M, _N, _O, _P, _Q, _R, _S, _T, _U, _V, _W, _X, _Y, _Z, __, _$, _aa, _ba, _ca, _da, _ea, _fa, _ga, _ha, _ia, _ja, _ka, _la, _ma, _na, _oa, _pa, _qa, _ra, _sa, _ta, _ua, _va, _wa, _xa, _ya, _za, _Aa, _Ba, _Ca, _Da, _Ea;
+    var _a5, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t, _u, _v, _w, _x, _y, _z, _A, _B, _C, _D, _E, _F, _G, _H, _I, _J, _K, _L, _M, _N, _O, _P, _Q, _R, _S, _T, _U, _V, _W, _X, _Y, _Z, __, _$, _aa, _ba, _ca, _da, _ea, _fa, _ga, _ha, _ia, _ja, _ka, _la, _ma, _na, _oa, _pa, _qa, _ra, _sa, _ta, _ua, _va, _wa, _xa, _ya, _za, _Aa, _Ba, _Ca, _Da, _Ea, _Fa, _Ga, _Ha, _Ia, _Ja;
     const method = String(req.method || "GET").toUpperCase();
     const rawPath = String(req.path || "/api/health").trim();
     const normalizedPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
@@ -24622,10 +25007,189 @@ var __StreamLensGas = (() => {
         });
       }
     }
+    if (method === "GET" && pathname === "/api/sites/pokakito/list") {
+      try {
+        const category = ((_F = query.get("category")) != null ? _F : "").trim();
+        const tag = ((_G = query.get("tag")) != null ? _G : "").trim();
+        const q = ((_H = query.get("q")) != null ? _H : "").trim();
+        const page = Math.max(1, Number.parseInt((_I = query.get("page")) != null ? _I : "1", 10) || 1);
+        let targetUrl = page > 1 ? `${POKAKITO_ORIGIN}/page/${page}` : `${POKAKITO_ORIGIN}/`;
+        if (q) {
+          const base = page > 1 ? `${POKAKITO_ORIGIN}/page/${page}` : `${POKAKITO_ORIGIN}/`;
+          const u = new URL(base);
+          u.searchParams.set("s", q);
+          targetUrl = u.toString();
+        } else if (tag) {
+          const cleanTag = tag.replace(/^\/+|\/+$/g, "");
+          targetUrl = page > 1 ? `${POKAKITO_ORIGIN}/archives/tag/${encodeURIComponent(cleanTag)}/page/${page}` : `${POKAKITO_ORIGIN}/archives/tag/${encodeURIComponent(cleanTag)}/`;
+        } else if (category === "ero") {
+          targetUrl = page > 1 ? `${POKAKITO_ORIGIN}/archives/page/${page}` : `${POKAKITO_ORIGIN}/archives/`;
+        } else if (category === "guro") {
+          targetUrl = page > 1 ? `${POKAKITO_ORIGIN}/guro/page/${page}` : `${POKAKITO_ORIGIN}/guro/`;
+        } else if (category === "ranking") {
+          targetUrl = `${POKAKITO_ORIGIN}/ranking-page`;
+        }
+        return respondWithSiteCache(
+          query,
+          {
+            cacheKey: `pokakito:list:c=${category}:t=${tag}:q=${q}:p${page}`,
+            ttlMs: 4 * 60 * 1e3,
+            staleGraceMs: 25 * 60 * 1e3,
+            defaultError: "\u30DD\u30C3\u30AB\u30AD\u30C3\u30C8\u306E\u53D6\u5F97\u306B\u5931\u6557\u3057\u307E\u3057\u305F"
+          },
+          () => {
+            const opts = readFetcherOptions(reqHeaders);
+            const result = fetchTargetPage(targetUrl, __spreadProps6(__spreadValues8({}, opts), {
+              allowedHosts: ["po-kaki-to.com", "www.po-kaki-to.com"]
+            }));
+            if (!result.ok) {
+              return {
+                ok: false,
+                status: 200,
+                payload: {
+                  ok: false,
+                  cloudflareBlocked: result.cloudflareBlocked,
+                  error: result.error || "\u30DD\u30C3\u30AB\u30AD\u30C3\u30C8\u306E\u53D6\u5F97\u306B\u5931\u6557\u3057\u307E\u3057\u305F",
+                  targetUrl
+                }
+              };
+            }
+            const parsed = parsePokakitoListFromHtml(result.html, result.finalUrl, page);
+            const items = attachBase64Thumbnails(parsed.items, 8, `${POKAKITO_ORIGIN}/`);
+            return {
+              ok: true,
+              skipCache: items.length === 0 && !q,
+              payload: {
+                ok: true,
+                items,
+                pagination: parsed.pagination
+              }
+            };
+          }
+        );
+      } catch (err) {
+        return makeJsonResponse(400, {
+          ok: false,
+          error: err instanceof Error ? err.message : "\u30DD\u30C3\u30AB\u30AD\u30C3\u30C8\u306E\u53D6\u5F97\u306B\u5931\u6557\u3057\u307E\u3057\u305F"
+        });
+      }
+    }
+    if (method === "GET" && pathname === "/api/sites/pokakito/tags") {
+      return respondWithSiteCache(
+        query,
+        {
+          cacheKey: "pokakito:tags",
+          ttlMs: 60 * 60 * 1e3,
+          staleGraceMs: 6 * 60 * 60 * 1e3,
+          defaultError: "\u30BF\u30B0\u4E00\u89A7\u306E\u53D6\u5F97\u306B\u5931\u6557\u3057\u307E\u3057\u305F"
+        },
+        () => {
+          const opts = readFetcherOptions(reqHeaders);
+          const result = fetchTargetPage(`${POKAKITO_ORIGIN}/archives/taglist/`, __spreadProps6(__spreadValues8({}, opts), {
+            allowedHosts: ["po-kaki-to.com", "www.po-kaki-to.com"]
+          }));
+          if (!result.ok) {
+            return {
+              ok: false,
+              status: 200,
+              payload: { ok: false, error: result.error, tags: [] }
+            };
+          }
+          const tags = parsePokakitoTagsFromHtml(result.html);
+          return {
+            ok: true,
+            skipCache: tags.length === 0,
+            payload: { ok: true, tags }
+          };
+        }
+      );
+    }
+    if (method === "GET" && pathname === "/api/sites/pokakito/detail") {
+      try {
+        const rawUrl = ((_J = query.get("url")) != null ? _J : "").trim();
+        if (!rawUrl) {
+          return makeJsonResponse(400, { ok: false, error: "\u8A18\u4E8B URL \u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044" });
+        }
+        const validated = validateExternalUrl(rawUrl, {
+          allowedHosts: ["po-kaki-to.com", "www.po-kaki-to.com"],
+          requireHttps: true
+        });
+        return respondWithSiteCache(
+          query,
+          {
+            cacheKey: `pokakito:detail:${validated.toString()}`,
+            ttlMs: 15 * 60 * 1e3,
+            staleGraceMs: 60 * 60 * 1e3,
+            defaultError: "\u8A18\u4E8B\u306E\u89E3\u6790\u306B\u5931\u6557\u3057\u307E\u3057\u305F"
+          },
+          () => {
+            const opts = readFetcherOptions(reqHeaders);
+            const result = fetchTargetPage(validated.toString(), __spreadProps6(__spreadValues8({}, opts), {
+              allowedHosts: ["po-kaki-to.com", "www.po-kaki-to.com"]
+            }));
+            if (!result.ok) {
+              return {
+                ok: false,
+                status: 200,
+                payload: {
+                  ok: false,
+                  cloudflareBlocked: result.cloudflareBlocked,
+                  error: result.error,
+                  targetUrl: validated.toString()
+                }
+              };
+            }
+            const { detail, moviePhpUrls } = parsePokakitoDetailFromHtml(result.html, result.finalUrl);
+            if (moviePhpUrls.length > 0) {
+              const seenUrls = new Set(detail.streams.map((s) => s.url.split("?")[0]));
+              for (const mpUrl of moviePhpUrls.slice(0, 4)) {
+                try {
+                  const mpRes = fetchTargetPage(mpUrl, __spreadProps6(__spreadValues8({}, opts), {
+                    allowedHosts: ["po-kaki-to.com", "www.po-kaki-to.com"]
+                  }));
+                  if (mpRes.ok) {
+                    const extra = parsePokakitoMoviePhpStreams(mpRes.html, mpRes.finalUrl);
+                    for (const s of extra) {
+                      const key = s.url.split("?")[0];
+                      if (!seenUrls.has(key)) {
+                        seenUrls.add(key);
+                        detail.streams.push(__spreadProps6(__spreadValues8({}, s), {
+                          label: `\u52D5\u753B ${detail.streams.length + 1} (${s.type.toUpperCase()})`
+                        }));
+                      }
+                    }
+                  }
+                } catch (e) {
+                }
+              }
+            }
+            const [initialImages, relatedWithBase64] = [
+              detail.imageUrls.length > 0 ? fetchImagesAsBase64Batch(detail.imageUrls.slice(0, 24), `${POKAKITO_ORIGIN}/`, 8) : [],
+              detail.related.length > 0 ? attachBase64Thumbnails(detail.related, 6, `${POKAKITO_ORIGIN}/`) : []
+            ];
+            detail.images = initialImages.filter((img) => Boolean(img.base64));
+            detail.related = relatedWithBase64;
+            return {
+              ok: true,
+              skipCache: detail.imageUrls.length === 0 && detail.streams.length === 0,
+              payload: {
+                ok: true,
+                article: detail
+              }
+            };
+          }
+        );
+      } catch (err) {
+        return makeJsonResponse(400, {
+          ok: false,
+          error: err instanceof Error ? err.message : "\u8A18\u4E8B\u306E\u89E3\u6790\u306B\u5931\u6557\u3057\u307E\u3057\u305F"
+        });
+      }
+    }
     if (method === "GET" && pathname === "/api/sites/hitomi/list") {
-      const category = ((_F = query.get("category")) != null ? _F : "index").trim();
-      const q = ((_G = query.get("q")) != null ? _G : "").trim();
-      const page = Math.max(1, Number.parseInt((_H = query.get("page")) != null ? _H : "1", 10) || 1);
+      const category = ((_K = query.get("category")) != null ? _K : "index").trim();
+      const q = ((_L = query.get("q")) != null ? _L : "").trim();
+      const page = Math.max(1, Number.parseInt((_M = query.get("page")) != null ? _M : "1", 10) || 1);
       return respondWithSiteCache(
         query,
         {
@@ -24655,7 +25219,7 @@ var __StreamLensGas = (() => {
       );
     }
     if (method === "GET" && pathname === "/api/sites/hitomi/detail") {
-      const rawUrl = ((_J = (_I = query.get("url")) != null ? _I : query.get("id")) != null ? _J : "").trim();
+      const rawUrl = ((_O = (_N = query.get("url")) != null ? _N : query.get("id")) != null ? _O : "").trim();
       if (!rawUrl) {
         return makeJsonResponse(400, { ok: false, error: "\u4F5C\u54C1ID \u307E\u305F\u306F URL \u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044" });
       }
@@ -24690,10 +25254,10 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/sites/nukibooks/list") {
       try {
-        const category = ((_K = query.get("category")) != null ? _K : "").trim();
-        const sortType = ((_L = query.get("type")) != null ? _L : "").trim();
-        const q = ((_M = query.get("q")) != null ? _M : "").trim();
-        const page = Math.max(1, Number.parseInt((_N = query.get("page")) != null ? _N : "1", 10) || 1);
+        const category = ((_P = query.get("category")) != null ? _P : "").trim();
+        const sortType = ((_Q = query.get("type")) != null ? _Q : "").trim();
+        const q = ((_R = query.get("q")) != null ? _R : "").trim();
+        const page = Math.max(1, Number.parseInt((_S = query.get("page")) != null ? _S : "1", 10) || 1);
         let targetUrl = "https://nukibooks.com/";
         if (q) {
           const u = new URL("https://nukibooks.com/articles/search");
@@ -24717,7 +25281,7 @@ var __StreamLensGas = (() => {
             if (category) workerParams.set("category", category);
             if (sortType) workerParams.set("type", sortType);
             if (q) workerParams.set("q", q);
-            if (((_O = query.get("refresh")) != null ? _O : "") === "1") workerParams.set("refresh", "1");
+            if (((_T = query.get("refresh")) != null ? _T : "") === "1") workerParams.set("refresh", "1");
             const workerRes = fetch(
               `${workerBase}/api/cf/nukibooks/list?${workerParams.toString()}`,
               {
@@ -24821,8 +25385,8 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/sites/nukibooks/detail") {
       try {
-        const rawUrl = ((_P = query.get("url")) != null ? _P : "").trim();
-        const rawId = ((_Q = query.get("id")) != null ? _Q : "").trim();
+        const rawUrl = ((_U = query.get("url")) != null ? _U : "").trim();
+        const rawId = ((_V = query.get("id")) != null ? _V : "").trim();
         const target = rawUrl || (/^\d+$/.test(rawId) ? `https://nukibooks.com/articles/${rawId}` : "");
         if (!target) {
           return makeJsonResponse(400, {
@@ -24839,7 +25403,7 @@ var __StreamLensGas = (() => {
           try {
             const workerParams = new URLSearchParams({ url: validated.toString() });
             if (rawId) workerParams.set("id", rawId);
-            if (((_R = query.get("refresh")) != null ? _R : "") === "1") workerParams.set("refresh", "1");
+            if (((_W = query.get("refresh")) != null ? _W : "") === "1") workerParams.set("refresh", "1");
             const workerRes = fetch(
               `${workerBase}/api/cf/nukibooks/detail?${workerParams.toString()}`,
               {
@@ -24927,11 +25491,11 @@ var __StreamLensGas = (() => {
       }
     }
     if (method === "GET" && pathname === "/api/sites/mangaraw/list") {
-      const sort = ((_S = query.get("sort")) != null ? _S : "latest").trim();
-      const genre = ((_T = query.get("genre")) != null ? _T : "").trim();
-      const q = ((_U = query.get("q")) != null ? _U : "").trim();
-      const page = Math.max(1, Number.parseInt((_V = query.get("page")) != null ? _V : "1", 10) || 1);
-      const includeGenres = ((_W = query.get("includeGenres")) != null ? _W : "") === "1";
+      const sort = ((_X = query.get("sort")) != null ? _X : "latest").trim();
+      const genre = ((_Y = query.get("genre")) != null ? _Y : "").trim();
+      const q = ((_Z = query.get("q")) != null ? _Z : "").trim();
+      const page = Math.max(1, Number.parseInt((__ = query.get("page")) != null ? __ : "1", 10) || 1);
+      const includeGenres = ((_$ = query.get("includeGenres")) != null ? _$ : "") === "1";
       return respondWithSiteCache(
         query,
         {
@@ -24963,7 +25527,7 @@ var __StreamLensGas = (() => {
       );
     }
     if (method === "GET" && pathname === "/api/sites/mangaraw/manga") {
-      const id = ((_X = query.get("id")) != null ? _X : "").trim();
+      const id = ((_aa = query.get("id")) != null ? _aa : "").trim();
       if (!id) {
         return makeJsonResponse(400, { ok: false, error: "\u4F5C\u54C1ID\u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044" });
       }
@@ -24982,8 +25546,8 @@ var __StreamLensGas = (() => {
       );
     }
     if (method === "GET" && pathname === "/api/sites/mangaraw/detail") {
-      const rawId = ((_Z = (_Y = query.get("id")) != null ? _Y : query.get("chapterId")) != null ? _Z : "").trim();
-      const rawUrl = ((__ = query.get("url")) != null ? __ : "").trim();
+      const rawId = ((_ca = (_ba = query.get("id")) != null ? _ba : query.get("chapterId")) != null ? _ca : "").trim();
+      const rawUrl = ((_da = query.get("url")) != null ? _da : "").trim();
       let chapterId = rawId;
       if (!chapterId && rawUrl) {
         const m = rawUrl.match(/\/chapter\/(\d+)/);
@@ -25012,8 +25576,8 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/sites/xvideos/list") {
       try {
-        const q = ((_$ = query.get("q")) != null ? _$ : "").trim();
-        const page = Math.max(1, Number.parseInt((_aa = query.get("page")) != null ? _aa : "1", 10) || 1);
+        const q = ((_ea = query.get("q")) != null ? _ea : "").trim();
+        const page = Math.max(1, Number.parseInt((_fa = query.get("page")) != null ? _fa : "1", 10) || 1);
         let targetUrl = page > 1 ? `https://www.xvideos.com/new/${page}` : "https://www.xvideos.com/";
         if (q) {
           const u = new URL("https://www.xvideos.com/");
@@ -25072,16 +25636,16 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/sites/jable/list") {
       try {
-        const q = ((_ba = query.get("q")) != null ? _ba : "").trim();
-        const page = Math.max(1, Number.parseInt((_ca = query.get("page")) != null ? _ca : "1", 10) || 1);
+        const q = ((_ga = query.get("q")) != null ? _ga : "").trim();
+        const page = Math.max(1, Number.parseInt((_ha = query.get("page")) != null ? _ha : "1", 10) || 1);
         let targetUrl = page > 1 ? `https://jable.tv/latest-updates/${page}/?lang=jp` : "https://jable.tv/latest-updates/?lang=jp";
         if (q) {
           targetUrl = page > 1 ? `https://jable.tv/search/${encodeURIComponent(q)}/${page}/?lang=jp` : `https://jable.tv/search/${encodeURIComponent(q)}/?lang=jp`;
         }
         const opts = readFetcherOptions(reqHeaders);
-        const propSolver = (((_da = getScriptProps()) == null ? void 0 : _da.getProperty("FLARESOLVERR_URL")) || "").trim();
-        const hasSolver = Boolean(((_ea = opts.flareSolverrUrl) == null ? void 0 : _ea.trim()) || propSolver);
-        const hasDirectCreds = hasSolver || Boolean((_fa = opts.cookie) == null ? void 0 : _fa.trim());
+        const propSolver = (((_ia = getScriptProps()) == null ? void 0 : _ia.getProperty("FLARESOLVERR_URL")) || "").trim();
+        const hasSolver = Boolean(((_ja = opts.flareSolverrUrl) == null ? void 0 : _ja.trim()) || propSolver);
+        const hasDirectCreds = hasSolver || Boolean((_ka = opts.cookie) == null ? void 0 : _ka.trim());
         return respondWithSiteCache(
           query,
           {
@@ -25154,8 +25718,8 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/sites/xszav/list") {
       try {
-        const q = ((_ga = query.get("q")) != null ? _ga : "").trim();
-        const page = Math.max(1, Number.parseInt((_ha = query.get("page")) != null ? _ha : "1", 10) || 1);
+        const q = ((_la = query.get("q")) != null ? _la : "").trim();
+        const page = Math.max(1, Number.parseInt((_ma = query.get("page")) != null ? _ma : "1", 10) || 1);
         let targetUrl = page > 1 ? `https://jp.xsz-av.com/page/${page}/` : "https://jp.xsz-av.com/";
         if (q) {
           const u = new URL(
@@ -25239,9 +25803,9 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/sites/hken/list") {
       try {
-        const mode = ((_ia = query.get("mode")) != null ? _ia : "new").trim();
-        const q = ((_ja = query.get("q")) != null ? _ja : "").trim();
-        const page = Math.max(1, Number.parseInt((_ka = query.get("page")) != null ? _ka : "1", 10) || 1);
+        const mode = ((_na = query.get("mode")) != null ? _na : "new").trim();
+        const q = ((_oa = query.get("q")) != null ? _oa : "").trim();
+        const page = Math.max(1, Number.parseInt((_pa = query.get("page")) != null ? _pa : "1", 10) || 1);
         return respondWithSiteCache(
           query,
           {
@@ -25312,8 +25876,8 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/sites/hken/detail") {
       try {
-        const rawUrl = ((_la = query.get("url")) != null ? _la : "").trim();
-        const rawId = ((_ma = query.get("id")) != null ? _ma : "").trim();
+        const rawUrl = ((_qa = query.get("url")) != null ? _qa : "").trim();
+        const rawId = ((_ra = query.get("id")) != null ? _ra : "").trim();
         const target = rawUrl || (/^\d+$/.test(rawId) ? `https://www.h-ken.net/txt/contents/${rawId}/` : "");
         if (!target) {
           return makeJsonResponse(400, { ok: false, error: "\u4F5C\u54C1 URL \u307E\u305F\u306F ID \u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044" });
@@ -25393,9 +25957,9 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/sites/minh/list") {
       try {
-        const category = ((_na = query.get("category")) != null ? _na : "").trim();
-        const q = ((_oa = query.get("q")) != null ? _oa : "").trim();
-        const page = Math.max(1, Number.parseInt((_pa = query.get("page")) != null ? _pa : "1", 10) || 1);
+        const category = ((_sa = query.get("category")) != null ? _sa : "").trim();
+        const q = ((_ta = query.get("q")) != null ? _ta : "").trim();
+        const page = Math.max(1, Number.parseInt((_ua = query.get("page")) != null ? _ua : "1", 10) || 1);
         let targetUrl = page > 1 ? `https://min-h.com/page/${page}/` : "https://min-h.com/";
         if (q) {
           const u = new URL(page > 1 ? `https://min-h.com/page/${page}/` : "https://min-h.com/");
@@ -25462,7 +26026,7 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/sites/minh/detail") {
       try {
-        const rawUrl = ((_qa = query.get("url")) != null ? _qa : "").trim();
+        const rawUrl = ((_va = query.get("url")) != null ? _va : "").trim();
         if (!rawUrl) {
           return makeJsonResponse(400, { ok: false, error: "\u8A18\u4E8B URL \u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044" });
         }
@@ -25537,7 +26101,7 @@ var __StreamLensGas = (() => {
         for (const item of rawUrls.slice(0, 20)) {
           if (typeof item !== "string" || !item.trim()) continue;
           const rawPageUrl = item.trim();
-          const normalizedPageUrl = referer.includes("momon-ga.") || /momon-ga\.(?:com|me)/i.test(rawPageUrl) ? rawPageUrl.replace(/^http:\/\//i, "https://") : rawPageUrl;
+          const normalizedPageUrl = referer.includes("momon-ga.") || referer.includes("po-kaki-to.com") || /momon-ga\.(?:com|me)|po-kaki-to\.com/i.test(rawPageUrl) ? rawPageUrl.replace(/^http:\/\//i, "https://") : rawPageUrl;
           const validated = validateExternalUrl(normalizedPageUrl, { requireHttps: true });
           safeUrls.push(validated.toString());
         }
@@ -25569,9 +26133,9 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/video") {
       try {
-        const site = ((_ra = query.get("site")) != null ? _ra : "").trim().toLowerCase();
-        const rawSlug = ((_sa = query.get("slug")) != null ? _sa : "").trim();
-        const rawUrl = ((_ta = query.get("url")) != null ? _ta : "").trim();
+        const site = ((_wa = query.get("site")) != null ? _wa : "").trim().toLowerCase();
+        const rawSlug = ((_xa = query.get("slug")) != null ? _xa : "").trim();
+        const rawUrl = ((_ya = query.get("url")) != null ? _ya : "").trim();
         let targetUrl = "";
         if (rawUrl) {
           const validated = validateExternalUrl(rawUrl, {
@@ -25604,10 +26168,10 @@ var __StreamLensGas = (() => {
           return makeJsonResponse(400, { ok: false, error: "slug \u307E\u305F\u306F url \u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044" });
         }
         const opts = readFetcherOptions(reqHeaders);
-        const propSolver = (((_ua = getScriptProps()) == null ? void 0 : _ua.getProperty("FLARESOLVERR_URL")) || "").trim();
-        const hasSolver = Boolean(((_va = opts.flareSolverrUrl) == null ? void 0 : _va.trim()) || propSolver);
-        const hasCookie = Boolean((_wa = opts.cookie) == null ? void 0 : _wa.trim());
-        const credSuffix = hasCookie ? `:c=${node_crypto_shim_default.createHash("sha256").update(`${(_xa = opts.cookie) != null ? _xa : ""}|${(_ya = opts.userAgent) != null ? _ya : ""}`).digest("hex").slice(0, 12)}` : "";
+        const propSolver = (((_za = getScriptProps()) == null ? void 0 : _za.getProperty("FLARESOLVERR_URL")) || "").trim();
+        const hasSolver = Boolean(((_Aa = opts.flareSolverrUrl) == null ? void 0 : _Aa.trim()) || propSolver);
+        const hasCookie = Boolean((_Ba = opts.cookie) == null ? void 0 : _Ba.trim());
+        const credSuffix = hasCookie ? `:c=${node_crypto_shim_default.createHash("sha256").update(`${(_Ca = opts.cookie) != null ? _Ca : ""}|${(_Da = opts.userAgent) != null ? _Da : ""}`).digest("hex").slice(0, 12)}` : "";
         const isStripchatTarget = site === "stripchat" || targetUrl.includes("stripchat.");
         return respondWithSiteCache(
           query,
@@ -25618,7 +26182,7 @@ var __StreamLensGas = (() => {
             defaultError: "\u52D5\u753B\u30DA\u30FC\u30B8\u306E\u89E3\u6790\u306B\u5931\u6557\u3057\u307E\u3057\u305F"
           },
           () => {
-            var _a22, _b2, _c2, _d2, _e2, _f2, _g2;
+            var _a22, _b2, _c2, _d2, _e2, _f2, _g2, _h2;
             if (isStripchatTarget) {
               const detail2 = fetchStripchatDetail({
                 slug: rawSlug || void 0,
@@ -25766,6 +26330,50 @@ var __StreamLensGas = (() => {
                 result.setCookie
               );
               imgReferer = "https://jp.pornhub.com/";
+            } else if (finalHost.includes("po-kaki-to.com")) {
+              const parsedPk = parsePokakitoDetailFromHtml(result.html, result.finalUrl);
+              if (parsedPk.moviePhpUrls.length > 0) {
+                const seenUrls = new Set(parsedPk.detail.streams.map((s) => s.url.split("?")[0]));
+                for (const mpUrl of parsedPk.moviePhpUrls.slice(0, 4)) {
+                  try {
+                    const mpRes = fetchTargetPage(mpUrl, __spreadProps6(__spreadValues8({}, opts), {
+                      allowedHosts: ["po-kaki-to.com", "www.po-kaki-to.com"]
+                    }));
+                    if (mpRes.ok) {
+                      const extra = parsePokakitoMoviePhpStreams(mpRes.html, mpRes.finalUrl);
+                      for (const s of extra) {
+                        const key = s.url.split("?")[0];
+                        if (!seenUrls.has(key)) {
+                          seenUrls.add(key);
+                          parsedPk.detail.streams.push(__spreadProps6(__spreadValues8({}, s), {
+                            label: `\u52D5\u753B ${parsedPk.detail.streams.length + 1} (${s.type.toUpperCase()})`
+                          }));
+                        }
+                      }
+                    }
+                  } catch (e) {
+                  }
+                }
+              }
+              detail = {
+                slug: parsedPk.detail.id,
+                code: parsedPk.detail.id.toUpperCase(),
+                title: parsedPk.detail.title,
+                poster: parsedPk.detail.imageUrls[0] || "",
+                duration: "",
+                releaseDate: (_h2 = parsedPk.detail.date) != null ? _h2 : "",
+                actresses: [],
+                genres: parsedPk.detail.categories.map((c) => ({
+                  slug: c,
+                  name: c,
+                  url: `${POKAKITO_ORIGIN}/`
+                })),
+                maker: "po-kaki-to.com",
+                description: parsedPk.detail.bodyParagraphs.join(" ").slice(0, 240),
+                sourceUrl: result.finalUrl,
+                streams: parsedPk.detail.streams
+              };
+              imgReferer = `${POKAKITO_ORIGIN}/`;
             } else {
               detail = extractStreamsFromHtml(result.html, result.finalUrl);
               if (finalHost.includes("missav")) imgReferer = "https://missav.ws/";
@@ -25794,8 +26402,8 @@ var __StreamLensGas = (() => {
     }
     if (method === "GET" && pathname === "/api/hls-variants") {
       try {
-        const targetRaw = ((_za = query.get("url")) != null ? _za : "").trim();
-        const refRaw = ((_Aa = query.get("ref")) != null ? _Aa : "").trim();
+        const targetRaw = ((_Ea = query.get("url")) != null ? _Ea : "").trim();
+        const refRaw = ((_Fa = query.get("ref")) != null ? _Fa : "").trim();
         if (!targetRaw) {
           return makeJsonResponse(400, { ok: false, error: "URL\u304C\u6307\u5B9A\u3055\u308C\u3066\u3044\u307E\u305B\u3093" });
         }
@@ -25837,7 +26445,7 @@ var __StreamLensGas = (() => {
       }
     }
     if (method === "GET" && pathname === "/api/image-proxy") {
-      const targetUrl = ((_Ba = query.get("url")) != null ? _Ba : "").trim();
+      const targetUrl = ((_Ga = query.get("url")) != null ? _Ga : "").trim();
       if (!targetUrl) {
         return makeJsonResponse(400, { ok: false, error: "Missing url parameter" });
       }
@@ -25895,9 +26503,9 @@ var __StreamLensGas = (() => {
     if (method === "GET" && pathname === "/api/okazu/posts") {
       try {
         const result = gasListOkazuPosts({
-          q: (_Ca = query.get("q")) != null ? _Ca : "",
-          category: (_Da = query.get("category")) != null ? _Da : "",
-          sort: (_Ea = query.get("sort")) != null ? _Ea : "",
+          q: (_Ha = query.get("q")) != null ? _Ha : "",
+          category: (_Ia = query.get("category")) != null ? _Ia : "",
+          sort: (_Ja = query.get("sort")) != null ? _Ja : "",
           page: Number(query.get("page")) || 1,
           limit: Number(query.get("limit")) || 18
         });
@@ -25984,6 +26592,7 @@ var __StreamLensGas = (() => {
       return "https://stripchat.com/";
     }
     if (h.includes("missav")) return "https://missav.ws/";
+    if (h.includes("po-kaki-to.com")) return "https://www.po-kaki-to.com/";
     if (h.includes("mangaraw") || h.includes("mangarw") || h.includes("mangabuzz")) {
       return "https://mangaraw.co.uk/";
     }

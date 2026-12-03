@@ -107,6 +107,14 @@ const PORTAL_CARDS: PortalSiteCard[] = [
     siteId: 'eropuru',
   },
   {
+    id: 'pokakito',
+    category: 'IMAGE',
+    name: 'ポッカキット',
+    description:
+      'po-kaki-to.com の記事・検索・タグから画像をBase64変換し、動画をストリーム抽出・再生・保存できます。',
+    siteId: 'pokakito',
+  },
+  {
     id: 'hken',
     category: 'NOVEL',
     name: 'エチケン',
