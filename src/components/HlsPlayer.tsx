@@ -241,27 +241,40 @@ export function HlsPlayer({
     setDownloadTargetUrl(activeStream.url);
 
     let cancelled = false;
+    let fetchTimer: ReturnType<typeof setTimeout> | null = null;
     const refParam = activeStream.referer ? `&ref=${encodeURIComponent(activeStream.referer)}` : '';
-    apiFetch(
-      `/api/hls-variants?url=${encodeURIComponent(activeStream.url)}${refParam}`,
-      { headers: buildHeaders?.() },
-      apiBaseUrl,
-    )
-      .then((r) => r.json())
-      .then((data: { ok?: boolean; variants?: HlsVariantOption[] }) => {
-        if (cancelled) return;
-        const list = data.variants ?? [];
-        setVariants(list);
-        if (list.length > 0) {
-          setDownloadTargetUrl(list[0].url);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setVariants([]);
-      });
+
+    const loadVariants = () => {
+      apiFetch(
+        `/api/hls-variants?url=${encodeURIComponent(activeStream.url)}${refParam}`,
+        { headers: buildHeaders?.() },
+        apiBaseUrl,
+      )
+        .then((r) => r.json())
+        .then((data: { ok?: boolean; variants?: HlsVariantOption[] }) => {
+          if (cancelled) return;
+          const list = data.variants ?? [];
+          setVariants(list);
+          if (list.length > 0) {
+            setDownloadTargetUrl(list[0].url);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setVariants([]);
+        });
+    };
+
+    if (isGasRuntime(apiBaseUrl)) {
+      fetchTimer = setTimeout(loadVariants, 1200);
+    } else {
+      loadVariants();
+    }
 
     return () => {
       cancelled = true;
+      if (fetchTimer !== null) {
+        clearTimeout(fetchTimer);
+      }
     };
   }, [activeStream, streams, apiBaseUrl, buildHeaders]);
 
@@ -286,19 +299,28 @@ export function HlsPlayer({
 
     if (!useNativeHtml5 && Hls.isSupported()) {
       setStatusMessage('HLSマニフェストを読み込み中...');
+      const isGas = isGasRuntime(apiBaseUrl);
       let networkRecoveryAttempts = 0;
       const hls = new Hls({
-        enableWorker: !isGasRuntime(apiBaseUrl),
+        enableWorker: !isGas,
         lowLatencyMode: false,
         backBufferLength: 60,
-        liveSyncDurationCount: 3,
-        liveMaxLatencyDurationCount: 10,
+        maxBufferLength: isGas ? 45 : 35,
+        maxMaxBufferLength: isGas ? 90 : 60,
+        maxBufferHole: 0.5,
+        highBufferWatchdogPeriod: 2,
+        nudgeOffset: 0.25,
+        nudgeMaxRetry: 8,
+        startFragPrefetch: true,
+        liveSyncDurationCount: isGas ? 5 : 3,
+        liveMaxLatencyDurationCount: isGas ? 18 : 12,
         manifestLoadingTimeOut: 20000,
         levelLoadingTimeOut: 20000,
         fragLoadingTimeOut: 20000,
-        levelLoadingMaxRetry: 3,
-        fragLoadingMaxRetry: 4,
-        ...(isGasRuntime(apiBaseUrl) && useProxy
+        levelLoadingMaxRetry: 4,
+        fragLoadingMaxRetry: 6,
+        fragLoadingRetryDelay: 700,
+        ...(isGas && useProxy
           ? { loader: createGasHlsLoaderClass(buildHeaders) }
           : {}),
       });
@@ -306,6 +328,59 @@ export function HlsPlayer({
       hlsRef.current = hls;
       hls.loadSource(playbackUrl);
       hls.attachMedia(video);
+
+      let stallTimer: ReturnType<typeof setTimeout> | null = null;
+      const clearStallTimer = () => {
+        if (stallTimer !== null) {
+          clearTimeout(stallTimer);
+          stallTimer = null;
+        }
+      };
+
+      const attemptStallRecovery = () => {
+        clearStallTimer();
+        if (video.paused || video.ended || hlsRef.current !== hls) return;
+
+        const cur = video.currentTime;
+        const buffered = video.buffered;
+        let hasAhead = false;
+        let jumpTarget: number | null = null;
+
+        for (let i = 0; i < buffered.length; i++) {
+          const start = buffered.start(i);
+          const end = buffered.end(i);
+          if (cur >= start - 0.1 && cur < end - 0.35) {
+            hasAhead = true;
+            break;
+          }
+          if (start > cur && start - cur <= 2.0) {
+            jumpTarget = start + 0.05;
+            break;
+          }
+        }
+
+        if (jumpTarget !== null) {
+          video.currentTime = jumpTarget;
+          return;
+        }
+
+        if (!hasAhead) {
+          hls.startLoad();
+        }
+      };
+
+      const scheduleStallWatchdog = () => {
+        if (video.paused || video.ended) return;
+        clearStallTimer();
+        stallTimer = setTimeout(attemptStallRecovery, 4000);
+      };
+
+      video.addEventListener('waiting', scheduleStallWatchdog);
+      video.addEventListener('stalled', scheduleStallWatchdog);
+      video.addEventListener('playing', clearStallTimer);
+      video.addEventListener('timeupdate', clearStallTimer);
+      video.addEventListener('pause', clearStallTimer);
+      video.addEventListener('ended', clearStallTimer);
 
       hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
         setStatusMessage('');
@@ -327,6 +402,16 @@ export function HlsPlayer({
       });
 
       hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (!data.fatal) {
+          if (
+            data.type === Hls.ErrorTypes.MEDIA_ERROR &&
+            data.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR
+          ) {
+            attemptStallRecovery();
+          }
+          return;
+        }
+
         if (data.fatal) {
           switch (data.type) {
             case Hls.ErrorTypes.NETWORK_ERROR: {
@@ -368,6 +453,13 @@ export function HlsPlayer({
       });
 
       return () => {
+        clearStallTimer();
+        video.removeEventListener('waiting', scheduleStallWatchdog);
+        video.removeEventListener('stalled', scheduleStallWatchdog);
+        video.removeEventListener('playing', clearStallTimer);
+        video.removeEventListener('timeupdate', clearStallTimer);
+        video.removeEventListener('pause', clearStallTimer);
+        video.removeEventListener('ended', clearStallTimer);
         hls.destroy();
         hlsRef.current = null;
       };

@@ -359,6 +359,14 @@ export class MemoryLruCache<T> {
     return null;
   }
 
+  private deleteLocal(key: string): boolean {
+    const existing = this.store.get(key);
+    if (!existing) return false;
+    this.store.delete(key);
+    this.totalBytes = Math.max(0, this.totalBytes - existing.sizeBytes);
+    return true;
+  }
+
   set(
     key: string,
     value: T,
@@ -375,7 +383,7 @@ export class MemoryLruCache<T> {
       return;
     }
 
-    this.delete(key);
+    this.deleteLocal(key);
     this.pruneExpired();
 
     while (
@@ -384,7 +392,7 @@ export class MemoryLruCache<T> {
     ) {
       const oldestKey = this.store.keys().next().value;
       if (oldestKey === undefined) break;
-      this.delete(oldestKey);
+      this.deleteLocal(oldestKey);
     }
 
     const now = Date.now();
@@ -402,11 +410,7 @@ export class MemoryLruCache<T> {
     if (this.persistentCache) {
       this.persistentCache.delete(key);
     }
-    const existing = this.store.get(key);
-    if (!existing) return false;
-    this.store.delete(key);
-    this.totalBytes = Math.max(0, this.totalBytes - existing.sizeBytes);
-    return true;
+    return this.deleteLocal(key);
   }
 
   clear(): void {

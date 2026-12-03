@@ -3632,6 +3632,7 @@ export async function gasHlsProxy(req: GasHlsProxyRequest): Promise<GasHlsProxyR
     const upstream = await bridgeFetchBinary(targetRaw, reqHeaders, {
       timeoutSec: 20,
       maxBytes: 20 * 1024 * 1024,
+      asBase64: true,
     });
 
     if (!upstream.ok) {
@@ -3680,6 +3681,36 @@ export async function gasHlsProxy(req: GasHlsProxyRequest): Promise<GasHlsProxyR
         contentType: m3u8Type,
         isM3u8: true,
         bodyText: rewritten,
+      };
+    }
+
+    const hasPngPrefix =
+      upstream.buffer.length >= 4 &&
+      upstream.buffer[0] === 0x89 &&
+      upstream.buffer[1] === 0x50 &&
+      upstream.buffer[2] === 0x4e &&
+      upstream.buffer[3] === 0x47;
+
+    if (!hasPngPrefix && typeof upstream.base64 === 'string' && upstream.base64.length > 0) {
+      let fastType = contentType || 'application/octet-stream';
+      if (
+        (lowerUrl.includes('.jpeg') ||
+          lowerUrl.includes('.jpg') ||
+          lowerUrl.includes('.png') ||
+          contentType.startsWith('image/')) &&
+        upstream.buffer.length > 0 &&
+        upstream.buffer[0] === 0x47
+      ) {
+        fastType = 'video/mp2t';
+      }
+      return {
+        ok: true,
+        status: upstream.status === 206 ? 206 : 200,
+        contentType: fastType,
+        contentRange: upstream.contentRange || undefined,
+        acceptRanges: upstream.acceptRanges || undefined,
+        isM3u8: false,
+        bodyBase64: upstream.base64,
       };
     }
 

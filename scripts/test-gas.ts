@@ -2943,6 +2943,246 @@ test('17. Stripchat live list, detail extraction & Mouflon PSCH v2 HLS proxy in 
   );
 });
 
+test('18. MangaRaw 429 retry, persistent cooldown & Cloud-moon-mirror HTML cluster failover', () => {
+  const pw = 'mangaraw-mirror-pw';
+  let browseApiAttempts = 0;
+  let apiHitsDuringCooldown = 0;
+  let primaryWorkerHits = 0;
+  let secondaryWorkerHits = 0;
+  let inCooldownPhase = false;
+
+  const browseHtml = `
+    <html><body>
+      <nav>
+        <a href="/browse?genres=1">アクション</a>
+        <a href="/browse?genres=2">ファンタジー</a>
+      </nav>
+      <ul class="grid">
+        <li>
+          <a href="/manga/m/73" title="ワンピース Raw">
+            <img data-src="/_img_proxy_/cdn.mangaraw123.com/covers/wanpi-su.jpg" alt="ワンピース" />
+            <h3>ワンピース</h3>
+          </a>
+          <a href="/read?id=444945">
+            <span>第1100話</span>
+            <span>2026年11月20日</span>
+          </a>
+        </li>
+      </ul>
+      <div class="pagination"><a href="/browse?page=2&sort=latest">2</a></div>
+    </body></html>
+  `;
+
+  const mangaHtml = `
+    <html>
+      <head>
+        <meta property="og:title" content="ワンピース Raw Free" />
+        <meta property="og:image" content="/_img_proxy_/cdn.mangaraw123.com/covers/wanpi-su.jpg" />
+      </head>
+      <body>
+        <h1>ワンピース Raw Free</h1>
+        <p class="leading-relaxed">海賊王に俺はなる</p>
+        <div><span>連載中</span></div>
+        <a href="/browse?genres=1">アクション</a>
+        <a href="/read?id=444945">
+          <h4>第1100話</h4>
+          <span>1100</span>
+          <span>2026-11-20</span>
+        </a>
+      </body>
+    </html>
+  `;
+
+  const chapterHtml = `
+    <html><body>
+      <h1>第1100話</h1>
+      <script>window.__INITIAL_STATE__ = {"mangaTitle":"ワンピース","chapterTitle":"第1100話"};</script>
+      <img class="page-img" src="/_img_proxy_/storage.mangabuzz.org/abc-123/0.webp" />
+      <img class="page-img" data-src="/_img_proxy_/storage.mangabuzz.org/abc-123/1.webp" />
+    </body></html>
+  `;
+
+  const sim = new GasSimulatorEnvironment({
+    initialScriptProperties: {
+      APP_PASSWORD_HASH: makeTestPasswordHash(pw),
+      SESSION_SECRET: 'mangaraw-mirror-secret',
+    },
+    upstreamHandler: (req): MockUpstreamResponse => {
+      const u = new URL(req.url);
+      const host = u.hostname.toLowerCase();
+
+      if (host === 'cdn.mangaraw123.com' || host === 'storage.mangabuzz.org') {
+        return {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+          body: TINY_PNG,
+        };
+      }
+
+      if (host === 'api.mangarw.com') {
+        if (inCooldownPhase) {
+          apiHitsDuringCooldown++;
+        }
+        if (u.pathname.startsWith('/api/v1/genres/')) {
+          return {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ data: [{ id: 1, name: 'アクション' }] }),
+          };
+        }
+        browseApiAttempts++;
+        return {
+          status: 429,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ error: { message: 'Too Many Requests' } }),
+        };
+      }
+
+      if (host === 'api-nemu.myproxy0108.workers.dev') {
+        primaryWorkerHits++;
+        return { status: 500, headers: { 'content-type': 'text/html' }, body: 'worker busy' };
+      }
+
+      if (host === 'tuneninemui.nemu0001.workers.dev') {
+        secondaryWorkerHits++;
+        if (u.pathname.startsWith('/browse')) {
+          return { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' }, body: browseHtml };
+        }
+        if (u.pathname === '/manga/m/73') {
+          return { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' }, body: mangaHtml };
+        }
+        if (u.pathname === '/read') {
+          return { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' }, body: chapterHtml };
+        }
+      }
+
+      return { status: 404, body: 'not found' };
+    },
+  });
+
+  const token = loginInSim(sim, pw);
+  const hdrs = authHeader(token);
+
+  // 1. /browse hits 429 twice (retry), trips cooldown, fails over from primary worker (500) -> secondary worker (200)
+  const listRes = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/mangaraw/list?page=1&includeGenres=1',
+    headers: hdrs,
+  });
+  assert.equal(listRes.status, 200);
+  assert.equal(listRes.json.ok, true, `Expected mirror failover success: ${listRes.bodyText}`);
+  assert.equal(browseApiAttempts, 2, 'Expected 1 retry on 429 before failover');
+  assert.equal(primaryWorkerHits, 2);
+  assert.equal(secondaryWorkerHits, 2);
+  assert.equal(listRes.json.items.length, 1);
+  assert.equal(listRes.json.items[0].id, '73');
+  assert.equal(listRes.json.items[0].title, 'ワンピース');
+  assert.equal(listRes.json.items[0].label, '第1100話');
+  assert.equal(listRes.json.items[0].date, '2026-11-20');
+  assert.ok(String(listRes.json.items[0].thumbnail).startsWith('data:image/png;base64,'));
+  assert.equal(listRes.json.pagination.hasNext, true);
+  assert.ok(listRes.json.genres.some((g: { id: number; name: string }) => g.id === 2 && g.name === 'ファンタジー'));
+
+  // 2. Subsequent manga info & chapter detail across new VM calls respect persisted 429 cooldown (zero api.mangarw.com hits!)
+  inCooldownPhase = true;
+  const mangaRes = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/mangaraw/manga?id=73',
+    headers: hdrs,
+  });
+  assert.equal(mangaRes.status, 200);
+  assert.equal(mangaRes.json.ok, true, `Expected mirror manga detail: ${mangaRes.bodyText}`);
+  assert.equal(mangaRes.json.manga.title, 'ワンピース');
+  assert.equal(mangaRes.json.manga.status, '連載中');
+  assert.equal(mangaRes.json.manga.chapters.length, 1);
+  assert.equal(mangaRes.json.manga.chapters[0].id, 444945);
+
+  const chapterRes = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/mangaraw/detail?chapterId=444945',
+    headers: hdrs,
+  });
+  assert.equal(chapterRes.status, 200);
+  assert.equal(chapterRes.json.ok, true, `Expected mirror chapter detail: ${chapterRes.bodyText}`);
+  assert.equal(chapterRes.json.manga.title, 'ワンピース — 第1100話');
+  assert.deepEqual(chapterRes.json.manga.pageUrls, [
+    'https://storage.mangabuzz.org/abc-123/0.webp',
+    'https://storage.mangabuzz.org/abc-123/1.webp',
+  ]);
+  assert.equal(apiHitsDuringCooldown, 0, 'Persisted cooldown must skip api.mangarw.com calls');
+});
+
+test('19. GAS HLS fast Base64 path & client/server Stripchat Mouflon + TS strip parity', async () => {
+  const { preprocessStripchatM3u8 } = await import('../src/server/stripchat_resolver.ts');
+  const { stripDisguisedPngHeader } = await import('../src/server/missav_resolver.ts');
+  const {
+    preprocessStripchatM3u8Client,
+    stripDisguisedPngHeaderClient,
+  } = await import('../src/utils/gasTransport.ts');
+
+  // Verify Stripchat Mouflon v2 variant URI decoding parity between server crypto.createHash and browser pure-JS SHA-256
+  const samplePart = Buffer.from('ab12cd34', 'utf8');
+  const hash = crypto.createHash('sha256').update('Quean4cai9boJa5a').digest();
+  const xored = Buffer.alloc(samplePart.length);
+  for (let i = 0; i < samplePart.length; i++) {
+    xored[i] = samplePart[i] ^ hash[i % 32];
+  }
+  const encodedSegPart = xored.toString('base64').replace(/=+$/, '').split('').reverse().join('');
+  const variantM3u8 = [
+    '#EXTM3U',
+    '#EXT-X-TARGETDURATION:2',
+    '#EXT-X-MOUFLON:PSCH:v2:Zokee2OhPh9kugh4',
+    `#EXT-X-MOUFLON:URI:https://edge-hls.doppiocdn.media/hls/987654/987654_720p_100_${encodedSegPart}_0.mp4`,
+    '987654_720p_100_placeholder.mp4',
+  ].join('\n');
+  const playlistUrl = 'https://edge-hls.doppiocdn.media/hls/987654/987654_720p.m3u8?psch=v2&pkey=Zokee2OhPh9kugh4';
+
+  const serverDecoded = preprocessStripchatM3u8(variantM3u8, playlistUrl);
+  const clientDecoded = preprocessStripchatM3u8Client(variantM3u8, playlistUrl);
+  assert.equal(clientDecoded, serverDecoded);
+  assert.ok(clientDecoded.includes('/987654_720p_100_ab12cd34_0.mp4'));
+
+  // Verify disguised PNG header stripping parity
+  const serverStripped = stripDisguisedPngHeader(DISGUISED_PNG_TS);
+  const clientStripped = stripDisguisedPngHeaderClient(DISGUISED_PNG_TS);
+  assert.equal(serverStripped.stripped, true);
+  assert.equal(clientStripped.stripped, true);
+  assert.deepEqual(Buffer.from(clientStripped.bytes), serverStripped.buffer);
+
+  // Verify gasHlsProxy native Base64 fast-path returns exact MP4 segment bytes
+  const fakeFmp4 = Buffer.from([
+    0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, // ftyp box
+    0x69, 0x73, 0x6f, 0x35, 0x00, 0x00, 0x00, 0x01,
+    0x69, 0x73, 0x6f, 0x35, 0x61, 0x76, 0x63, 0x31,
+  ]);
+  const sim = new GasSimulatorEnvironment({
+    upstreamHandler: (req): MockUpstreamResponse => {
+      if (req.url === 'https://edge-hls.doppiocdn.media/hls/987654/seg.mp4') {
+        return {
+          status: 200,
+          headers: { 'content-type': 'video/mp4' },
+          body: fakeFmp4,
+        };
+      }
+      return { status: 404, body: 'not found' };
+    },
+  });
+
+  const proxySeg = sim.invokeRpc<{
+    ok: boolean;
+    status: number;
+    contentType: string;
+    bodyBase64?: string;
+  }>('gasHlsProxy', {
+    url: 'https://edge-hls.doppiocdn.media/hls/987654/seg.mp4',
+    ref: 'https://stripchat.com/',
+  });
+  assert.equal(proxySeg.ok, true);
+  assert.equal(proxySeg.status, 200);
+  assert.equal(proxySeg.contentType, 'video/mp4');
+  assert.deepEqual(Buffer.from(proxySeg.bodyBase64 || '', 'base64'), fakeFmp4);
+});
+
 async function main() {
   let passed = 0;
   for (const t of tests) {

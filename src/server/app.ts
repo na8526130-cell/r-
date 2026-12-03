@@ -2302,10 +2302,11 @@ export function createApiApp(): express.Express {
         defaultError: 'MangaRaw の取得に失敗しました',
       },
       async () => {
-        const [result, genres] = await Promise.all([
-          browseMangaraw({ sort, genre, q, page }),
-          includeGenres ? fetchMangarawGenres().catch(() => undefined) : Promise.resolve(undefined),
-        ]);
+        const result = await browseMangaraw({ sort, genre, q, page });
+        let genres;
+        if (includeGenres) {
+          genres = await fetchMangarawGenres().catch(() => undefined);
+        }
 
         const items = await attachBase64Thumbnails(result.items, 8, 'https://mangaraw.co.uk/');
 

@@ -36,6 +36,7 @@ export class MemoryLruCache<T> {
     maxEntries: number;
     maxTotalBytes: number;
     maxSingleEntryBytes?: number;
+    persistNamespace?: string;
   }) {
     this.maxEntries = Math.max(10, opts.maxEntries);
     this.maxTotalBytes = Math.max(1024 * 1024, opts.maxTotalBytes);

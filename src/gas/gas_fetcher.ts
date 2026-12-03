@@ -355,6 +355,40 @@ async function callGasFetchBridge(payload: BridgeRequestPayload): Promise<Bridge
 
       if (payload.asBase64) {
         const headerBuf = Buffer.from(rawContent.slice(0, 16));
+        const b0 = rawContent.length > 0 ? rawContent[0] & 0xff : 0;
+        const b1 = rawContent.length > 1 ? rawContent[1] & 0xff : 0;
+        const b2 = rawContent.length > 2 ? rawContent[2] & 0xff : 0;
+        const b3 = rawContent.length > 3 ? rawContent[3] & 0xff : 0;
+        const isPngPrefix = b0 === 0x89 && b1 === 0x50 && b2 === 0x4e && b3 === 0x47;
+        const headerPrefixStr = headerBuf.toString('utf8');
+        const lcCt = contentType.toLowerCase();
+        const lcUrl = currentUrl.toLowerCase();
+        const needsFullBuffer =
+          isPngPrefix ||
+          lcCt.includes('mpegurl') ||
+          lcCt.includes('m3u') ||
+          lcUrl.includes('.m3u8') ||
+          headerPrefixStr.startsWith('#EXTM3U');
+
+        if (!needsFullBuffer) {
+          const base64 = ok && rawContent.length > 0 ? encodeRawBytesToBase64(rawContent) : '';
+          return {
+            ok,
+            status,
+            finalUrl: currentUrl,
+            contentType,
+            contentRange,
+            acceptRanges,
+            cfMitigated,
+            setCookie: cookieStr,
+            buffer: headerBuf,
+            base64,
+            byteLength: rawContent.length,
+            error: ok ? undefined : `HTTP ${status}`,
+          };
+        }
+
+        const fullBuf = Buffer.from(rawContent);
         const base64 = ok && rawContent.length > 0 ? encodeRawBytesToBase64(rawContent) : '';
         return {
           ok,
@@ -365,7 +399,7 @@ async function callGasFetchBridge(payload: BridgeRequestPayload): Promise<Bridge
           acceptRanges,
           cfMitigated,
           setCookie: cookieStr,
-          buffer: headerBuf,
+          buffer: fullBuf,
           base64,
           byteLength: rawContent.length,
           error: ok ? undefined : `HTTP ${status}`,
@@ -429,7 +463,7 @@ async function callGasFetchBridge(payload: BridgeRequestPayload): Promise<Bridge
 export async function bridgeFetchBinary(
   targetUrl: string,
   headers: Record<string, string>,
-  options: { timeoutSec?: number; maxBytes?: number } = {},
+  options: { timeoutSec?: number; maxBytes?: number; asBase64?: boolean } = {},
 ): Promise<BridgeBinaryResult> {
   const validated = await validateExternalUrl(targetUrl);
   return callGasFetchBridge({
@@ -437,6 +471,7 @@ export async function bridgeFetchBinary(
     headers,
     timeout: options.timeoutSec ?? 15,
     maxBytes: options.maxBytes ?? 20 * 1024 * 1024,
+    asBase64: options.asBase64,
   });
 }
 

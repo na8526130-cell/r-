@@ -16893,6 +16893,13 @@ var __StreamLensGas = (() => {
       }
       return null;
     }
+    deleteLocal(key) {
+      const existing = this.store.get(key);
+      if (!existing) return false;
+      this.store.delete(key);
+      this.totalBytes = Math.max(0, this.totalBytes - existing.sizeBytes);
+      return true;
+    }
     set(key, value, ttlMs, staleGraceMs = ttlMs * 4, sizeBytesOverride) {
       if (this.persistentCache) {
         this.persistentCache.set(key, value, ttlMs, staleGraceMs);
@@ -16901,12 +16908,12 @@ var __StreamLensGas = (() => {
       if (sizeBytes <= 0 || sizeBytes > this.maxSingleEntryBytes) {
         return;
       }
-      this.delete(key);
+      this.deleteLocal(key);
       this.pruneExpired();
       while (this.store.size >= this.maxEntries || this.store.size > 0 && this.totalBytes + sizeBytes > this.maxTotalBytes) {
         const oldestKey = this.store.keys().next().value;
         if (oldestKey === void 0) break;
-        this.delete(oldestKey);
+        this.deleteLocal(oldestKey);
       }
       const now = Date.now();
       this.store.set(key, {
@@ -16922,11 +16929,7 @@ var __StreamLensGas = (() => {
       if (this.persistentCache) {
         this.persistentCache.delete(key);
       }
-      const existing = this.store.get(key);
-      if (!existing) return false;
-      this.store.delete(key);
-      this.totalBytes = Math.max(0, this.totalBytes - existing.sizeBytes);
-      return true;
+      return this.deleteLocal(key);
     }
     clear() {
       var _a5;
@@ -17232,6 +17235,33 @@ var __StreamLensGas = (() => {
         }
         if (payload.asBase64) {
           const headerBuf = Buffer.from(rawContent.slice(0, 16));
+          const b0 = rawContent.length > 0 ? rawContent[0] & 255 : 0;
+          const b1 = rawContent.length > 1 ? rawContent[1] & 255 : 0;
+          const b2 = rawContent.length > 2 ? rawContent[2] & 255 : 0;
+          const b3 = rawContent.length > 3 ? rawContent[3] & 255 : 0;
+          const isPngPrefix = b0 === 137 && b1 === 80 && b2 === 78 && b3 === 71;
+          const headerPrefixStr = headerBuf.toString("utf8");
+          const lcCt = contentType.toLowerCase();
+          const lcUrl = currentUrl.toLowerCase();
+          const needsFullBuffer = isPngPrefix || lcCt.includes("mpegurl") || lcCt.includes("m3u") || lcUrl.includes(".m3u8") || headerPrefixStr.startsWith("#EXTM3U");
+          if (!needsFullBuffer) {
+            const base642 = ok && rawContent.length > 0 ? encodeRawBytesToBase64(rawContent) : "";
+            return {
+              ok,
+              status,
+              finalUrl: currentUrl,
+              contentType,
+              contentRange,
+              acceptRanges,
+              cfMitigated,
+              setCookie: cookieStr,
+              buffer: headerBuf,
+              base64: base642,
+              byteLength: rawContent.length,
+              error: ok ? void 0 : `HTTP ${status}`
+            };
+          }
+          const fullBuf = Buffer.from(rawContent);
           const base64 = ok && rawContent.length > 0 ? encodeRawBytesToBase64(rawContent) : "";
           return {
             ok,
@@ -17242,7 +17272,7 @@ var __StreamLensGas = (() => {
             acceptRanges,
             cfMitigated,
             setCookie: cookieStr,
-            buffer: headerBuf,
+            buffer: fullBuf,
             base64,
             byteLength: rawContent.length,
             error: ok ? void 0 : `HTTP ${status}`
@@ -17307,7 +17337,8 @@ var __StreamLensGas = (() => {
       url: validated.toString(),
       headers,
       timeout: (_a5 = options.timeoutSec) != null ? _a5 : 15,
-      maxBytes: (_b = options.maxBytes) != null ? _b : 20 * 1024 * 1024
+      maxBytes: (_b = options.maxBytes) != null ? _b : 20 * 1024 * 1024,
+      asBase64: options.asBase64
     });
   }
   function buildImageRequestHeaders(imageUrl, referer) {
@@ -20812,16 +20843,196 @@ var __StreamLensGas = (() => {
   }
 
   // src/server/mangaraw_resolver.ts
+  var __defProp6 = Object.defineProperty;
+  var __defProps3 = Object.defineProperties;
+  var __getOwnPropDescs3 = Object.getOwnPropertyDescriptors;
+  var __getOwnPropSymbols5 = Object.getOwnPropertySymbols;
+  var __hasOwnProp5 = Object.prototype.hasOwnProperty;
+  var __propIsEnum5 = Object.prototype.propertyIsEnumerable;
+  var __defNormalProp6 = (obj, key, value) => key in obj ? __defProp6(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
+  var __spreadValues5 = (a, b) => {
+    for (var prop2 in b || (b = {}))
+      if (__hasOwnProp5.call(b, prop2))
+        __defNormalProp6(a, prop2, b[prop2]);
+    if (__getOwnPropSymbols5)
+      for (var prop2 of __getOwnPropSymbols5(b)) {
+        if (__propIsEnum5.call(b, prop2))
+          __defNormalProp6(a, prop2, b[prop2]);
+      }
+    return a;
+  };
+  var __spreadProps3 = (a, b) => __defProps3(a, __getOwnPropDescs3(b));
+  var __publicField2 = (obj, key, value) => __defNormalProp6(obj, typeof key !== "symbol" ? key + "" : key, value);
   var MANGARAW_API_ORIGIN = "https://api.mangarw.com";
   var MANGARAW_SITE_REFERER = "https://mangaraw.co.uk/";
+  var DEFAULT_MIRROR_WORKERS = [
+    "https://api-nemu.myproxy0108.workers.dev",
+    "https://tuneninemui.nemu0001.workers.dev"
+  ];
   var VALID_SORTS = /* @__PURE__ */ new Set(["latest", "views_day", "views_week", "views_month"]);
+  var API_429_COOLDOWN_MS = 90 * 1e3;
+  var WORKER_ISOLATION_MS = 60 * 1e3;
   var mangarawGenreCache = new MemoryLruCache({
-    maxEntries: 8,
+    maxEntries: 12,
     maxTotalBytes: 1024 * 1024,
-    maxSingleEntryBytes: 512 * 1024
+    maxSingleEntryBytes: 512 * 1024,
+    persistNamespace: "mangaraw_genres_v2"
   });
+  var mangarawListCache = new MemoryLruCache({
+    maxEntries: 64,
+    maxTotalBytes: 4 * 1024 * 1024,
+    maxSingleEntryBytes: 512 * 1024,
+    persistNamespace: "mangaraw_list_v2"
+  });
+  var mangarawMangaCache = new MemoryLruCache({
+    maxEntries: 48,
+    maxTotalBytes: 6 * 1024 * 1024,
+    maxSingleEntryBytes: 1024 * 1024,
+    persistNamespace: "mangaraw_manga_v2"
+  });
+  var mangarawChapterCache = new MemoryLruCache({
+    maxEntries: 64,
+    maxTotalBytes: 4 * 1024 * 1024,
+    maxSingleEntryBytes: 512 * 1024,
+    persistNamespace: "mangaraw_chapter_v2"
+  });
+  var mangarawCooldownCache = new MemoryLruCache({
+    maxEntries: 16,
+    maxTotalBytes: 256 * 1024,
+    maxSingleEntryBytes: 32 * 1024,
+    persistNamespace: "mangaraw_rl_v2"
+  });
+  var mirrorPoolCacheKey = "";
+  var mirrorPool = [];
+  var mirrorRrIndex = 0;
+  function readConfiguredMirrorUrlsRaw() {
+    var _a5, _b, _c, _d;
+    try {
+      if (typeof process !== "undefined" && process.env && typeof process.env.MANGARAW_MIRROR_URLS === "string") {
+        const envVal = process.env.MANGARAW_MIRROR_URLS.trim();
+        if (envVal) return envVal;
+      }
+    } catch (e) {
+    }
+    try {
+      const g = globalThis;
+      const prop2 = (_d = (_c = (_b = (_a5 = g.PropertiesService) == null ? void 0 : _a5.getScriptProperties) == null ? void 0 : _b.call(_a5)) == null ? void 0 : _c.getProperty) == null ? void 0 : _d.call(_c, "MANGARAW_MIRROR_URLS");
+      if (typeof prop2 === "string" && prop2.trim()) return prop2.trim();
+    } catch (e) {
+    }
+    return "";
+  }
+  function getMirrorPool() {
+    const customRaw = readConfiguredMirrorUrlsRaw();
+    if (mirrorPool.length > 0 && mirrorPoolCacheKey === customRaw) {
+      return mirrorPool;
+    }
+    const candidates = [];
+    if (customRaw) {
+      for (const part of customRaw.split(",")) {
+        const clean = part.trim().replace(/\/+$/, "");
+        if (clean.startsWith("https://") && !candidates.includes(clean)) {
+          candidates.push(clean);
+        }
+      }
+    }
+    for (const defUrl of DEFAULT_MIRROR_WORKERS) {
+      const clean = defUrl.replace(/\/+$/, "");
+      if (!candidates.includes(clean)) {
+        candidates.push(clean);
+      }
+    }
+    const nextPool = [];
+    for (const urlStr of candidates) {
+      try {
+        const parsed = new URL(urlStr);
+        if (parsed.protocol === "https:" && parsed.hostname) {
+          nextPool.push({
+            url: parsed.origin,
+            host: parsed.hostname.toLowerCase(),
+            isAlive: true,
+            failCount: 0,
+            isolatedUntil: 0
+          });
+        }
+      } catch (e) {
+      }
+    }
+    mirrorPoolCacheKey = customRaw;
+    mirrorPool = nextPool;
+    mirrorRrIndex = 0;
+    return mirrorPool;
+  }
+  function getActiveMirrorWorker() {
+    const pool = getMirrorPool();
+    if (pool.length === 0) return null;
+    const now = Date.now();
+    for (const w of pool) {
+      if (!w.isAlive && w.isolatedUntil > 0 && now >= w.isolatedUntil) {
+        w.isAlive = true;
+        w.failCount = 0;
+        w.isolatedUntil = 0;
+      }
+    }
+    const active = pool.filter((w) => w.isAlive);
+    if (active.length === 0) {
+      for (const w of pool) {
+        w.isAlive = true;
+        w.failCount = 0;
+        w.isolatedUntil = 0;
+      }
+      return pool[0];
+    }
+    const selected = active[mirrorRrIndex % active.length];
+    mirrorRrIndex = (mirrorRrIndex + 1) % 1e6;
+    return selected;
+  }
+  function markMirrorFailure(worker) {
+    worker.failCount++;
+    if (worker.failCount >= 3) {
+      worker.isAlive = false;
+      worker.isolatedUntil = Date.now() + WORKER_ISOLATION_MS;
+    }
+  }
+  function markMirrorSuccess(worker) {
+    worker.failCount = 0;
+    worker.isAlive = true;
+    worker.isolatedUntil = 0;
+  }
+  function isApiRateLimitCooldown() {
+    const hit = mangarawCooldownCache.get("api_429_until");
+    return Boolean((hit == null ? void 0 : hit.fresh) && hit.value > Date.now());
+  }
+  function tripApiRateLimitCooldown() {
+    const until = Date.now() + API_429_COOLDOWN_MS;
+    mangarawCooldownCache.set("api_429_until", until, API_429_COOLDOWN_MS, API_429_COOLDOWN_MS);
+  }
+  function sleepMs(ms) {
+    var _a5;
+    const clamped = Math.max(0, Math.min(ms, 2500));
+    if (clamped <= 0) return;
+    const g = globalThis;
+    if (g.UrlFetchApp && typeof ((_a5 = g.Utilities) == null ? void 0 : _a5.sleep) === "function") {
+      g.Utilities.sleep(clamped);
+      return;
+    }
+    new Promise((resolve) => {
+      setTimeout(resolve, clamped);
+    });
+  }
+  var MangarawHttpError = class extends Error {
+    constructor(status, message) {
+      super(message);
+      __publicField2(this, "status");
+      this.status = status;
+    }
+  };
   function formatIsoDate(raw) {
     if (!raw) return "";
+    const jpMatch = raw.trim().match(/(\d{4})年(\d{1,2})月(\d{1,2})日/);
+    if (jpMatch) {
+      return `${jpMatch[1]}-${jpMatch[2].padStart(2, "0")}-${jpMatch[3].padStart(2, "0")}`;
+    }
     const ts = Date.parse(raw);
     if (!Number.isFinite(ts)) return "";
     const d = new Date(ts);
@@ -20830,24 +21041,68 @@ var __StreamLensGas = (() => {
     const day = String(d.getUTCDate()).padStart(2, "0");
     return `${y}-${m}-${day}`;
   }
+  function unwrapMirrorImageUrl(raw, mirrorOrigin) {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("data:")) return "";
+    let abs = trimmed;
+    if (abs.startsWith("//")) {
+      abs = `https:${abs}`;
+    } else if (abs.startsWith("http://")) {
+      abs = `https://${abs.slice(7)}`;
+    } else if (!abs.startsWith("https://")) {
+      try {
+        abs = new URL(abs, mirrorOrigin).toString();
+      } catch (e) {
+        return "";
+      }
+    }
+    try {
+      const u = new URL(abs);
+      if (u.pathname.startsWith("/_img_proxy_/")) {
+        const rest = u.pathname.slice("/_img_proxy_/".length) + (u.search || "");
+        if (/^https?:\/\//i.test(rest)) {
+          return rest.startsWith("http://") ? `https://${rest.slice(7)}` : rest;
+        }
+        if (/^[a-z0-9.-]+\.[a-z]{2,}\//i.test(rest)) {
+          return `https://${rest}`;
+        }
+      }
+      return abs;
+    } catch (e) {
+      return "";
+    }
+  }
   function fetchMangarawApiJson(pathAndQuery) {
     var _a5;
+    if (isApiRateLimitCooldown()) {
+      throw new MangarawHttpError(429, "MangaRaw API \u30A8\u30E9\u30FC (HTTP 429)");
+    }
     const targetUrl = `${MANGARAW_API_ORIGIN}${pathAndQuery.startsWith("/") ? pathAndQuery : `/${pathAndQuery}`}`;
     const validated = validateExternalUrl(targetUrl, {
       allowedHosts: ["api.mangarw.com"],
       requireHttps: true
     });
-    const res = bridgeFetchBinary(
-      validated.toString(),
-      {
-        "User-Agent": DEFAULT_USER_AGENT,
-        Accept: "application/json",
-        Origin: "https://mangaraw.co.uk",
-        Referer: MANGARAW_SITE_REFERER
-      },
-      { timeoutSec: 15, maxBytes: 8 * 1024 * 1024 }
-    );
+    const headers = {
+      "User-Agent": DEFAULT_USER_AGENT,
+      Accept: "application/json",
+      Origin: "https://mangaraw.co.uk",
+      Referer: MANGARAW_SITE_REFERER
+    };
+    let res = bridgeFetchBinary(validated.toString(), headers, {
+      timeoutSec: 12,
+      maxBytes: 8 * 1024 * 1024
+    });
+    if (!res.ok && (res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504)) {
+      sleepMs(res.status === 429 ? 350 : 250);
+      res = bridgeFetchBinary(validated.toString(), headers, {
+        timeoutSec: 12,
+        maxBytes: 8 * 1024 * 1024
+      });
+    }
     if (!res.ok) {
+      if (res.status === 429 || res.status === 503) {
+        tripApiRateLimitCooldown();
+      }
       let msg = `MangaRaw API \u30A8\u30E9\u30FC (HTTP ${res.status})`;
       try {
         const errJson = JSON.parse(res.buffer.toString("utf8"));
@@ -20856,9 +21111,220 @@ var __StreamLensGas = (() => {
         }
       } catch (e) {
       }
-      throw new Error(msg);
+      throw new MangarawHttpError(res.status, msg);
     }
     return JSON.parse(res.buffer.toString("utf8"));
+  }
+  function fetchMirrorHtmlCluster(pathAndQuery) {
+    const pool = getMirrorPool();
+    if (pool.length === 0) {
+      throw new Error("MangaRaw \u30DF\u30E9\u30FC\u30D7\u30FC\u30EB\u304C\u5229\u7528\u3067\u304D\u307E\u305B\u3093");
+    }
+    const cleanPath = pathAndQuery.startsWith("/") ? pathAndQuery : `/${pathAndQuery}`;
+    const allowedMirrorHosts = pool.map((w) => w.host);
+    let lastError = "MangaRaw \u30DF\u30E9\u30FC\u3078\u306E\u63A5\u7D9A\u306B\u5931\u6557\u3057\u307E\u3057\u305F";
+    for (let attempt = 0; attempt < pool.length; attempt++) {
+      const worker = getActiveMirrorWorker();
+      if (!worker) break;
+      const targetUrl = `${worker.url}${cleanPath}`;
+      try {
+        const validated = validateExternalUrl(targetUrl, {
+          allowedHosts: allowedMirrorHosts,
+          requireHttps: true
+        });
+        const res = bridgeFetchBinary(
+          validated.toString(),
+          {
+            "User-Agent": DEFAULT_USER_AGENT,
+            Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "ja,en-US;q=0.9,en;q=0.8",
+            Referer: `${worker.url}/`
+          },
+          { timeoutSec: 14, maxBytes: 8 * 1024 * 1024 }
+        );
+        if (!res.ok || res.buffer.length === 0) {
+          markMirrorFailure(worker);
+          lastError = res.error || `Mirror HTTP ${res.status}`;
+          continue;
+        }
+        const html3 = res.buffer.toString("utf8");
+        if (res.status === 404 || html3.includes("<title>404 -") || !html3.includes("<html")) {
+          lastError = "Mirror returned 404 or non-HTML page";
+          continue;
+        }
+        markMirrorSuccess(worker);
+        return { html: html3, mirrorOrigin: worker.url };
+      } catch (err) {
+        markMirrorFailure(worker);
+        lastError = err instanceof Error ? err.message : "Mirror fetch error";
+      }
+    }
+    throw new Error(lastError);
+  }
+  function parseGenresFromMirrorHtml(html3) {
+    const $2 = load(html3);
+    const genres = [];
+    const seen = /* @__PURE__ */ new Set();
+    $2('a[href*="/browse?genres="]').each((_, el) => {
+      const href = $2(el).attr("href") || "";
+      const m = href.match(/genres=(\d+)/);
+      if (!m) return;
+      const id = Number.parseInt(m[1], 10);
+      if (!Number.isFinite(id) || seen.has(id)) return;
+      const name = $2(el).text().replace(/\s+/g, " ").trim();
+      if (!name || /\braw$/i.test(name)) return;
+      seen.add(id);
+      genres.push({ id, name });
+    });
+    return genres;
+  }
+  function parseBrowseCardsFromMirrorHtml(html3, mirrorOrigin, page) {
+    const $2 = load(html3);
+    const items = [];
+    const seenIds = /* @__PURE__ */ new Set();
+    $2("ul.grid > li").each((_, li) => {
+      const $li = $2(li);
+      const mangaAnchor = $li.find('a[href*="/manga/"]').first();
+      const href = mangaAnchor.attr("href") || "";
+      const idMatch = href.match(/\/manga\/[^?#]+\/(\d+)(?:[/?#]|$)/);
+      if (!idMatch) return;
+      const id = idMatch[1];
+      if (seenIds.has(id)) return;
+      const rawCardTitle = $li.find("h3").first().text() || mangaAnchor.attr("title") || "";
+      const title = rawCardTitle.replace(/\s+/g, " ").replace(/\s+Raw(?:\s+Free)?$/i, "").trim();
+      if (!title) return;
+      const $img = $li.find("img").first();
+      const rawThumb = $img.attr("data-src") || $img.attr("data-original") || $img.attr("data-lazy-src") || $img.attr("src") || "";
+      const thumbnail = unwrapMirrorImageUrl(rawThumb, mirrorOrigin);
+      const $chLink = $li.find('a[href*="/read?id="]').first();
+      const labelText = $chLink.find("span").first().text().replace(/\s+/g, " ").trim();
+      const dateRaw = $chLink.find("span").eq(1).text().replace(/\s+/g, " ").trim();
+      seenIds.add(id);
+      items.push({
+        id,
+        title,
+        thumbnail,
+        url: `https://mangaraw.co.uk/manga/${id}`,
+        label: labelText || void 0,
+        date: formatIsoDate(dateRaw) || void 0
+      });
+    });
+    const nextPage = page + 1;
+    let hasNext = false;
+    $2(`a[href*="page=${nextPage}"]`).each((_, el) => {
+      const href = $2(el).attr("href") || "";
+      const m = href.match(/[?&]page=(\d+)/);
+      if (m && Number.parseInt(m[1], 10) === nextPage) {
+        hasNext = true;
+      }
+    });
+    return {
+      items,
+      pagination: {
+        currentPage: page,
+        hasNext,
+        hasPrev: page > 1
+      }
+    };
+  }
+  function parseMangaInfoFromMirrorHtml(html3, mangaIdNum, mirrorOrigin) {
+    var _a5;
+    const $2 = load(html3);
+    const rawTitle = $2("h1").first().text().replace(/\s+/g, " ").trim() || ((_a5 = $2('meta[property="og:title"]').attr("content")) == null ? void 0 : _a5.trim()) || `Manga #${mangaIdNum}`;
+    const title = rawTitle.replace(/\s*Raw\s*Free\s*$/i, "").trim() || `Manga #${mangaIdNum}`;
+    const rawCover = $2('meta[property="og:image"]').attr("content") || $2('img[src*="covers/"], img[data-src*="covers/"]').first().attr("data-src") || $2('img[src*="covers/"], img[data-src*="covers/"]').first().attr("src") || "";
+    const thumbnail = unwrapMirrorImageUrl(rawCover, mirrorOrigin);
+    const description = ($2('p.leading-relaxed, p[class*="description"], p[class*="summary"]').first().text() || "").replace(/\s+/g, " ").trim();
+    let status = "";
+    $2("span, div").each((_, el) => {
+      if (status) return;
+      const t = $2(el).children().length === 0 ? $2(el).text().trim() : "";
+      if (t === "\u9032\u884C\u4E2D" || t === "\u5B8C\u7D50" || t === "\u9023\u8F09\u4E2D" || t === "\u4F11\u8F09\u4E2D") {
+        status = t;
+      }
+    });
+    const genres = [];
+    const seenGenreIds = /* @__PURE__ */ new Set();
+    $2('a[href^="/browse?genres="]').each((_, el) => {
+      const href = $2(el).attr("href") || "";
+      const m = href.match(/genres=(\d+)/);
+      if (!m) return;
+      const id = Number.parseInt(m[1], 10);
+      const name = $2(el).text().replace(/\s+/g, " ").trim();
+      if (!Number.isFinite(id) || !name || /\braw$/i.test(name) || seenGenreIds.has(id)) return;
+      seenGenreIds.add(id);
+      genres.push({ id, name });
+    });
+    const chapters = [];
+    const seenChapIds = /* @__PURE__ */ new Set();
+    $2('a[href*="/read?id="]').each((_, el) => {
+      const href = $2(el).attr("href") || "";
+      const m = href.match(/id=(\d+)/);
+      if (!m) return;
+      const cid = Number.parseInt(m[1], 10);
+      if (!Number.isFinite(cid) || seenChapIds.has(cid)) return;
+      const chTitle = $2(el).find("h4").first().text().replace(/\s+/g, " ").trim();
+      if (!chTitle) return;
+      seenChapIds.add(cid);
+      const idxRaw = $2(el).find("span").first().text().trim();
+      const idxNum = /^\d+$/.test(idxRaw) ? Number.parseInt(idxRaw, 10) : void 0;
+      const dateRaw = $2(el).find("span").last().text().trim();
+      chapters.push({
+        id: cid,
+        title: chTitle,
+        index: idxNum,
+        createdAt: formatIsoDate(dateRaw) || void 0
+      });
+    });
+    return {
+      id: mangaIdNum,
+      title,
+      description: description || void 0,
+      thumbnail,
+      status: status || void 0,
+      genres,
+      chapterCount: chapters.length,
+      chapters
+    };
+  }
+  function parseChapterDetailFromMirrorHtml(html3, chapterIdNum, mirrorOrigin) {
+    const $2 = load(html3);
+    let mangaTitle = "";
+    let chapterTitle = "";
+    const stateMatch = html3.match(/window\.__INITIAL_STATE__\s*=\s*(\{[^\n<]*?\});/);
+    if (stateMatch) {
+      try {
+        const parsed = JSON.parse(stateMatch[1]);
+        if (typeof parsed.mangaTitle === "string") mangaTitle = parsed.mangaTitle.trim();
+        if (typeof parsed.chapterTitle === "string") chapterTitle = parsed.chapterTitle.trim();
+      } catch (e) {
+      }
+    }
+    if (!chapterTitle) {
+      chapterTitle = $2("h1").first().text().replace(/\s+/g, " ").trim() || `Chapter ${chapterIdNum}`;
+    }
+    const pageUrls = [];
+    const seenUrls = /* @__PURE__ */ new Set();
+    const $readerImgs = $2("img.page-img");
+    const $imgs = $readerImgs.length > 0 ? $readerImgs : $2('img[alt^="Page "]');
+    $imgs.each((_, img) => {
+      const raw = $2(img).attr("src") || $2(img).attr("data-src") || $2(img).attr("data-original") || "";
+      const unwrapped = unwrapMirrorImageUrl(raw, mirrorOrigin);
+      if (!unwrapped || !unwrapped.startsWith("https://")) return;
+      if (!seenUrls.has(unwrapped)) {
+        seenUrls.add(unwrapped);
+        pageUrls.push(unwrapped);
+      }
+    });
+    const fullTitle = mangaTitle ? `${mangaTitle} \u2014 ${chapterTitle}` : chapterTitle;
+    return {
+      title: fullTitle,
+      url: `https://mangaraw.co.uk/chapter/${chapterIdNum}`,
+      artist: mangaTitle || void 0,
+      tags: [],
+      pageUrls,
+      referer: MANGARAW_SITE_REFERER
+    };
   }
   function mapMangaListItems(items) {
     var _a5;
@@ -20884,17 +21350,32 @@ var __StreamLensGas = (() => {
     }
     try {
       return mangarawGenreCache.coalesce("genres", () => {
-        const json = fetchMangarawApiJson("/api/v1/genres/?sort=name");
-        const raw = Array.isArray(json.data) ? json.data : [];
-        const parsed = raw.filter(
-          (g) => typeof g.id === "number" && typeof g.name === "string" && g.name.trim().length > 0
-        ).map((g) => ({
-          id: g.id,
-          name: g.name.trim(),
-          mangaCount: typeof g.mangaCount === "number" ? g.mangaCount : void 0
-        }));
+        let parsed = [];
+        let primaryErr = null;
+        try {
+          const json = fetchMangarawApiJson("/api/v1/genres/?sort=name");
+          const raw = Array.isArray(json.data) ? json.data : [];
+          parsed = raw.filter(
+            (g) => typeof g.id === "number" && typeof g.name === "string" && g.name.trim().length > 0
+          ).map((g) => ({
+            id: g.id,
+            name: g.name.trim(),
+            mangaCount: typeof g.mangaCount === "number" ? g.mangaCount : void 0
+          }));
+        } catch (err) {
+          primaryErr = err;
+        }
+        if (parsed.length === 0) {
+          try {
+            const mirrorRes = fetchMirrorHtmlCluster("/browse?page=1&sort=latest");
+            parsed = parseGenresFromMirrorHtml(mirrorRes.html);
+          } catch (mirrorErr) {
+            if (primaryErr) throw primaryErr;
+            throw mirrorErr;
+          }
+        }
         if (parsed.length > 0) {
-          mangarawGenreCache.set("genres", parsed, 30 * 60 * 1e3, 4 * 60 * 60 * 1e3);
+          mangarawGenreCache.set("genres", parsed, 30 * 60 * 1e3, 12 * 60 * 60 * 1e3);
         }
         return parsed;
       });
@@ -20904,95 +21385,193 @@ var __StreamLensGas = (() => {
     }
   }
   function browseMangaraw(opts) {
-    var _a5, _b, _c, _d, _e;
+    var _a5, _b, _c, _d;
     const q = ((_a5 = opts.q) != null ? _a5 : "").trim();
     const page = Math.max(1, (_b = opts.page) != null ? _b : 1);
-    if (q) {
-      if (q.length < 2) {
-        throw new Error("MangaRaw \u306E\u691C\u7D22\u30AD\u30FC\u30EF\u30FC\u30C9\u306F2\u6587\u5B57\u4EE5\u4E0A\u3067\u5165\u529B\u3057\u3066\u304F\u3060\u3055\u3044");
-      }
-      const json2 = fetchMangarawApiJson(
-        `/api/v1/search/?keyword=${encodeURIComponent(q)}`
-      );
-      const mapped2 = mapMangaListItems(Array.isArray(json2.data) ? json2.data : []);
-      const itemsWithB642 = attachBase64Thumbnails(mapped2, 8, MANGARAW_SITE_REFERER);
-      return {
-        items: itemsWithB642,
-        pagination: {
-          currentPage: 1,
-          hasNext: false,
-          hasPrev: false
-        }
-      };
+    if (q && q.length < 2) {
+      throw new Error("MangaRaw \u306E\u691C\u7D22\u30AD\u30FC\u30EF\u30FC\u30C9\u306F2\u6587\u5B57\u4EE5\u4E0A\u3067\u5165\u529B\u3057\u3066\u304F\u3060\u3055\u3044");
     }
     const sort = VALID_SORTS.has((_c = opts.sort) != null ? _c : "") ? opts.sort : "latest";
-    const params = new URLSearchParams({
-      page: String(page),
-      limit: "24",
-      sort
-    });
     const genreRaw = ((_d = opts.genre) != null ? _d : "").trim();
-    if (genreRaw && /^\d+(?:,\d+)*$/.test(genreRaw)) {
-      params.set("genres", genreRaw);
+    const validGenre = genreRaw && /^\d+(?:,\d+)*$/.test(genreRaw) ? genreRaw : "";
+    const cacheKey = q ? `q=${q}:p=${page}` : `s=${sort}:g=${validGenre}:p=${page}`;
+    const existing = mangarawListCache.get(cacheKey);
+    let resolvedList;
+    if (existing == null ? void 0 : existing.fresh) {
+      resolvedList = existing.value;
+    } else {
+      try {
+        resolvedList = mangarawListCache.coalesce(cacheKey, () => {
+          var _a22;
+          let primaryErr = null;
+          let result = null;
+          try {
+            if (q) {
+              const json = fetchMangarawApiJson(
+                `/api/v1/search/?keyword=${encodeURIComponent(q)}`
+              );
+              result = {
+                items: mapMangaListItems(Array.isArray(json.data) ? json.data : []),
+                pagination: {
+                  currentPage: 1,
+                  hasNext: false,
+                  hasPrev: false
+                }
+              };
+            } else {
+              const params = new URLSearchParams({
+                page: String(page),
+                limit: "24",
+                sort
+              });
+              if (validGenre) {
+                params.set("genres", validGenre);
+              }
+              const json = fetchMangarawApiJson(
+                `/api/v1/browse/?${params.toString()}`
+              );
+              result = {
+                items: mapMangaListItems(Array.isArray(json.data) ? json.data : []),
+                pagination: {
+                  currentPage: page,
+                  hasNext: Boolean((_a22 = json.pagination) == null ? void 0 : _a22.hasMore),
+                  hasPrev: page > 1
+                }
+              };
+            }
+          } catch (err) {
+            primaryErr = err;
+          }
+          if (!result) {
+            try {
+              let mirrorPath;
+              if (q) {
+                const qp = new URLSearchParams({ q });
+                if (page > 1) qp.set("page", String(page));
+                mirrorPath = `/browse?${qp.toString()}`;
+              } else {
+                const bp = new URLSearchParams({
+                  page: String(page),
+                  sort
+                });
+                if (validGenre) {
+                  bp.set("genres", validGenre.split(",")[0]);
+                }
+                mirrorPath = `/browse?${bp.toString()}`;
+              }
+              const mirrorRes = fetchMirrorHtmlCluster(mirrorPath);
+              result = parseBrowseCardsFromMirrorHtml(mirrorRes.html, mirrorRes.mirrorOrigin, q ? 1 : page);
+            } catch (e) {
+              throw primaryErr != null ? primaryErr : new Error("MangaRaw \u306E\u53D6\u5F97\u306B\u5931\u6557\u3057\u307E\u3057\u305F");
+            }
+          }
+          if (result.items.length > 0 || q) {
+            mangarawListCache.set(cacheKey, result, 15 * 60 * 1e3, 6 * 60 * 60 * 1e3);
+          }
+          return result;
+        });
+      } catch (err) {
+        if (existing) {
+          resolvedList = existing.value;
+        } else {
+          throw err;
+        }
+      }
     }
-    const json = fetchMangarawApiJson(
-      `/api/v1/browse/?${params.toString()}`
-    );
-    const mapped = mapMangaListItems(Array.isArray(json.data) ? json.data : []);
-    const itemsWithB64 = attachBase64Thumbnails(mapped, 8, MANGARAW_SITE_REFERER);
+    const itemsWithB64 = attachBase64Thumbnails(resolvedList.items, 8, MANGARAW_SITE_REFERER);
     return {
       items: itemsWithB64,
-      pagination: {
-        currentPage: page,
-        hasNext: Boolean((_e = json.pagination) == null ? void 0 : _e.hasMore),
-        hasPrev: page > 1
-      }
+      pagination: resolvedList.pagination
     };
   }
   function fetchMangarawMangaInfo(mangaIdRaw) {
-    var _a5, _b, _c;
     const cleanId = mangaIdRaw.trim();
     if (!/^\d+$/.test(cleanId)) {
       throw new Error("\u7121\u52B9\u306A\u4F5C\u54C1ID\u3067\u3059");
     }
-    const [detailRes, chaptersRes] = [
-      fetchMangarawApiJson(`/api/v1/manga/${cleanId}`),
-      fetchMangarawApiJson(`/api/v1/manga/${cleanId}/chapters?order=desc`)
-    ];
-    const data2 = detailRes.data;
-    if (!data2 || typeof data2.id !== "number") {
-      throw new Error("\u4F5C\u54C1\u8A73\u7D30\u3092\u53D6\u5F97\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F");
+    const mangaIdNum = Number.parseInt(cleanId, 10);
+    const existing = mangarawMangaCache.get(cleanId);
+    let info;
+    if (existing == null ? void 0 : existing.fresh) {
+      info = __spreadValues5({}, existing.value);
+    } else {
+      try {
+        info = mangarawMangaCache.coalesce(cleanId, () => {
+          var _a5, _b, _c;
+          let primaryErr = null;
+          let parsed = null;
+          try {
+            const detailRes = fetchMangarawApiJson(
+              `/api/v1/manga/${cleanId}`
+            );
+            const chaptersRes = fetchMangarawApiJson(
+              `/api/v1/manga/${cleanId}/chapters?order=desc`
+            );
+            const data2 = detailRes.data;
+            if (!data2 || typeof data2.id !== "number") {
+              throw new Error("\u4F5C\u54C1\u8A73\u7D30\u3092\u53D6\u5F97\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F");
+            }
+            const genres = Array.isArray(data2.genres) ? data2.genres.filter(
+              (g) => typeof g.id === "number" && typeof g.name === "string"
+            ).map((g) => ({ id: g.id, name: g.name })) : [];
+            const chapters = Array.isArray(chaptersRes.data) ? chaptersRes.data.filter(
+              (c) => typeof c.id === "number"
+            ).map((c) => {
+              var _a22, _b2;
+              return {
+                id: c.id,
+                title: ((_a22 = c.title) == null ? void 0 : _a22.trim()) || `\u7B2C${(_b2 = c.index) != null ? _b2 : c.id}\u8A71`,
+                index: typeof c.index === "number" ? c.index : void 0,
+                createdAt: formatIsoDate(c.createdAt) || void 0
+              };
+            }) : [];
+            parsed = {
+              id: data2.id,
+              title: data2.title || `Manga #${data2.id}`,
+              alternative: ((_a5 = data2.alternative) == null ? void 0 : _a5.trim()) || void 0,
+              description: ((_b = data2.description) == null ? void 0 : _b.trim()) || void 0,
+              thumbnail: typeof data2.image === "string" ? data2.image.trim() : "",
+              status: ((_c = data2.status) == null ? void 0 : _c.trim()) || void 0,
+              genres,
+              chapterCount: typeof data2.chapterCount === "number" ? data2.chapterCount : chapters.length,
+              chapters
+            };
+          } catch (err) {
+            primaryErr = err;
+          }
+          if (!parsed) {
+            try {
+              const mirrorRes = fetchMirrorHtmlCluster(`/manga/m/${cleanId}`);
+              parsed = parseMangaInfoFromMirrorHtml(
+                mirrorRes.html,
+                mangaIdNum,
+                mirrorRes.mirrorOrigin
+              );
+            } catch (e) {
+              throw primaryErr != null ? primaryErr : new Error("\u4F5C\u54C1\u8A73\u7D30\u3092\u53D6\u5F97\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F");
+            }
+          }
+          if (parsed.chapters.length > 0 || parsed.title) {
+            mangarawMangaCache.set(cleanId, parsed, 20 * 60 * 1e3, 12 * 60 * 60 * 1e3);
+          }
+          return parsed;
+        });
+      } catch (err) {
+        if (existing) {
+          info = __spreadValues5({}, existing.value);
+        } else {
+          throw err;
+        }
+      }
     }
-    let thumbnail = typeof data2.image === "string" ? data2.image.trim() : "";
-    if (thumbnail) {
+    let thumbnail = info.thumbnail;
+    if (thumbnail && !thumbnail.startsWith("data:image/")) {
       const b64 = fetchImageAsBase64(thumbnail, MANGARAW_SITE_REFERER);
       if (b64) thumbnail = b64;
     }
-    const genres = Array.isArray(data2.genres) ? data2.genres.filter(
-      (g) => typeof g.id === "number" && typeof g.name === "string"
-    ).map((g) => ({ id: g.id, name: g.name })) : [];
-    const chapters = Array.isArray(chaptersRes.data) ? chaptersRes.data.filter(
-      (c) => typeof c.id === "number"
-    ).map((c) => {
-      var _a22, _b2;
-      return {
-        id: c.id,
-        title: ((_a22 = c.title) == null ? void 0 : _a22.trim()) || `\u7B2C${(_b2 = c.index) != null ? _b2 : c.id}\u8A71`,
-        index: typeof c.index === "number" ? c.index : void 0,
-        createdAt: formatIsoDate(c.createdAt) || void 0
-      };
-    }) : [];
-    return {
-      id: data2.id,
-      title: data2.title || `Manga #${data2.id}`,
-      alternative: ((_a5 = data2.alternative) == null ? void 0 : _a5.trim()) || void 0,
-      description: ((_b = data2.description) == null ? void 0 : _b.trim()) || void 0,
-      thumbnail,
-      status: ((_c = data2.status) == null ? void 0 : _c.trim()) || void 0,
-      genres,
-      chapterCount: typeof data2.chapterCount === "number" ? data2.chapterCount : chapters.length,
-      chapters
-    };
+    return __spreadProps3(__spreadValues5({}, info), {
+      thumbnail
+    });
   }
   function normalizeImageUrl(raw, storageUrl) {
     const trimmed = raw.trim();
@@ -21045,38 +21624,87 @@ var __StreamLensGas = (() => {
     return urls;
   }
   function fetchMangarawChapterDetail(chapterIdRaw, options) {
-    var _a5, _b, _c;
     const cleanId = chapterIdRaw.trim();
     if (!/^\d+$/.test(cleanId)) {
       throw new Error("\u7121\u52B9\u306A\u30C1\u30E3\u30D7\u30BF\u30FCID\u3067\u3059");
     }
-    const json = fetchMangarawApiJson(
-      `/api/v1/chapter/${cleanId}`
-    );
-    const data2 = json.data;
-    if (!data2 || typeof data2.id !== "number") {
-      throw new Error("\u30C1\u30E3\u30D7\u30BF\u30FC\u753B\u50CF\u3092\u8AAD\u307F\u8FBC\u3081\u307E\u305B\u3093\u3067\u3057\u305F");
+    const chapterIdNum = Number.parseInt(cleanId, 10);
+    const existing = mangarawChapterCache.get(cleanId);
+    let detailBase;
+    if (existing == null ? void 0 : existing.fresh) {
+      detailBase = existing.value;
+    } else {
+      try {
+        detailBase = mangarawChapterCache.coalesce(cleanId, () => {
+          var _a5, _b, _c;
+          let primaryErr = null;
+          let parsed = null;
+          try {
+            const json = fetchMangarawApiJson(
+              `/api/v1/chapter/${cleanId}`
+            );
+            const data2 = json.data;
+            if (!data2 || typeof data2.id !== "number") {
+              throw new Error("\u30C1\u30E3\u30D7\u30BF\u30FC\u753B\u50CF\u3092\u8AAD\u307F\u8FBC\u3081\u307E\u305B\u3093\u3067\u3057\u305F");
+            }
+            const storageUrl = typeof data2.storageUrl === "string" ? data2.storageUrl.trim() : "";
+            const blocks = Array.isArray(data2.content) ? data2.content : [];
+            const pageUrls = resolveChapterPageUrls(blocks, storageUrl);
+            const mangaTitle = ((_b = (_a5 = data2.manga) == null ? void 0 : _a5.title) == null ? void 0 : _b.trim()) || "";
+            const chapterTitle = ((_c = data2.title) == null ? void 0 : _c.trim()) || `Chapter ${data2.id}`;
+            const fullTitle = mangaTitle ? `${mangaTitle} \u2014 ${chapterTitle}` : chapterTitle;
+            parsed = {
+              title: fullTitle,
+              url: `https://mangaraw.co.uk/chapter/${data2.id}`,
+              artist: mangaTitle || void 0,
+              tags: [],
+              pageUrls,
+              referer: MANGARAW_SITE_REFERER
+            };
+          } catch (err) {
+            primaryErr = err;
+          }
+          if (!parsed || parsed.pageUrls.length === 0) {
+            try {
+              const mirrorRes = fetchMirrorHtmlCluster(`/read?id=${cleanId}`);
+              const fromMirror = parseChapterDetailFromMirrorHtml(
+                mirrorRes.html,
+                chapterIdNum,
+                mirrorRes.mirrorOrigin
+              );
+              if (fromMirror.pageUrls.length > 0) {
+                parsed = fromMirror;
+              }
+            } catch (e) {
+              if (!parsed) {
+                throw primaryErr != null ? primaryErr : new Error("\u30C1\u30E3\u30D7\u30BF\u30FC\u753B\u50CF\u3092\u8AAD\u307F\u8FBC\u3081\u307E\u305B\u3093\u3067\u3057\u305F");
+              }
+            }
+          }
+          if (!parsed) {
+            throw primaryErr != null ? primaryErr : new Error("\u30C1\u30E3\u30D7\u30BF\u30FC\u753B\u50CF\u3092\u8AAD\u307F\u8FBC\u3081\u307E\u305B\u3093\u3067\u3057\u305F");
+          }
+          if (parsed.pageUrls.length > 0) {
+            mangarawChapterCache.set(cleanId, parsed, 60 * 60 * 1e3, 12 * 60 * 60 * 1e3);
+          }
+          return parsed;
+        });
+      } catch (err) {
+        if (existing) {
+          detailBase = existing.value;
+        } else {
+          throw err;
+        }
+      }
     }
-    const storageUrl = typeof data2.storageUrl === "string" ? data2.storageUrl.trim() : "";
-    const blocks = Array.isArray(data2.content) ? data2.content : [];
-    const pageUrls = resolveChapterPageUrls(blocks, storageUrl);
     const initialImages = (options == null ? void 0 : options.skipInitialImages) ? [] : fetchImagesAsBase64Batch(
-      pageUrls.slice(0, 10),
+      detailBase.pageUrls.slice(0, 10),
       MANGARAW_SITE_REFERER,
       8
     );
-    const mangaTitle = ((_b = (_a5 = data2.manga) == null ? void 0 : _a5.title) == null ? void 0 : _b.trim()) || "";
-    const chapterTitle = ((_c = data2.title) == null ? void 0 : _c.trim()) || `Chapter ${data2.id}`;
-    const fullTitle = mangaTitle ? `${mangaTitle} \u2014 ${chapterTitle}` : chapterTitle;
-    return {
-      title: fullTitle,
-      url: `https://mangaraw.co.uk/chapter/${data2.id}`,
-      artist: mangaTitle || void 0,
-      tags: [],
-      pageUrls,
-      initialImages,
-      referer: MANGARAW_SITE_REFERER
-    };
+    return __spreadProps3(__spreadValues5({}, detailBase), {
+      initialImages
+    });
   }
 
   // src/server/stripchat_resolver.ts
@@ -21589,25 +22217,25 @@ var __StreamLensGas = (() => {
   }
 
   // src/server/okazu_shared.ts
-  var __defProp6 = Object.defineProperty;
-  var __defProps3 = Object.defineProperties;
-  var __getOwnPropDescs3 = Object.getOwnPropertyDescriptors;
-  var __getOwnPropSymbols5 = Object.getOwnPropertySymbols;
-  var __hasOwnProp5 = Object.prototype.hasOwnProperty;
-  var __propIsEnum5 = Object.prototype.propertyIsEnumerable;
-  var __defNormalProp6 = (obj, key, value) => key in obj ? __defProp6(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
-  var __spreadValues5 = (a, b) => {
+  var __defProp7 = Object.defineProperty;
+  var __defProps4 = Object.defineProperties;
+  var __getOwnPropDescs4 = Object.getOwnPropertyDescriptors;
+  var __getOwnPropSymbols6 = Object.getOwnPropertySymbols;
+  var __hasOwnProp6 = Object.prototype.hasOwnProperty;
+  var __propIsEnum6 = Object.prototype.propertyIsEnumerable;
+  var __defNormalProp7 = (obj, key, value) => key in obj ? __defProp7(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
+  var __spreadValues6 = (a, b) => {
     for (var prop2 in b || (b = {}))
-      if (__hasOwnProp5.call(b, prop2))
-        __defNormalProp6(a, prop2, b[prop2]);
-    if (__getOwnPropSymbols5)
-      for (var prop2 of __getOwnPropSymbols5(b)) {
-        if (__propIsEnum5.call(b, prop2))
-          __defNormalProp6(a, prop2, b[prop2]);
+      if (__hasOwnProp6.call(b, prop2))
+        __defNormalProp7(a, prop2, b[prop2]);
+    if (__getOwnPropSymbols6)
+      for (var prop2 of __getOwnPropSymbols6(b)) {
+        if (__propIsEnum6.call(b, prop2))
+          __defNormalProp7(a, prop2, b[prop2]);
       }
     return a;
   };
-  var __spreadProps3 = (a, b) => __defProps3(a, __getOwnPropDescs3(b));
+  var __spreadProps4 = (a, b) => __defProps4(a, __getOwnPropDescs4(b));
   var OKAZU_TITLE_MAX_LEN = 50;
   var OKAZU_COMMENT_MAX_LEN = 100;
   var OKAZU_AUTHOR_MAX_LEN = 30;
@@ -21760,7 +22388,7 @@ var __StreamLensGas = (() => {
           changed = true;
         }
       }
-      kept.push(__spreadProps3(__spreadValues5({}, post), {
+      kept.push(__spreadProps4(__spreadValues6({}, post), {
         files: liveFiles,
         comments: liveComments
       }));
@@ -21825,25 +22453,25 @@ var __StreamLensGas = (() => {
   }
 
   // src/gas/okazu_gas_store.ts
-  var __defProp7 = Object.defineProperty;
-  var __defProps4 = Object.defineProperties;
-  var __getOwnPropDescs4 = Object.getOwnPropertyDescriptors;
-  var __getOwnPropSymbols6 = Object.getOwnPropertySymbols;
-  var __hasOwnProp6 = Object.prototype.hasOwnProperty;
-  var __propIsEnum6 = Object.prototype.propertyIsEnumerable;
-  var __defNormalProp7 = (obj, key, value) => key in obj ? __defProp7(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
-  var __spreadValues6 = (a, b) => {
+  var __defProp8 = Object.defineProperty;
+  var __defProps5 = Object.defineProperties;
+  var __getOwnPropDescs5 = Object.getOwnPropertyDescriptors;
+  var __getOwnPropSymbols7 = Object.getOwnPropertySymbols;
+  var __hasOwnProp7 = Object.prototype.hasOwnProperty;
+  var __propIsEnum7 = Object.prototype.propertyIsEnumerable;
+  var __defNormalProp8 = (obj, key, value) => key in obj ? __defProp8(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
+  var __spreadValues7 = (a, b) => {
     for (var prop2 in b || (b = {}))
-      if (__hasOwnProp6.call(b, prop2))
-        __defNormalProp7(a, prop2, b[prop2]);
-    if (__getOwnPropSymbols6)
-      for (var prop2 of __getOwnPropSymbols6(b)) {
-        if (__propIsEnum6.call(b, prop2))
-          __defNormalProp7(a, prop2, b[prop2]);
+      if (__hasOwnProp7.call(b, prop2))
+        __defNormalProp8(a, prop2, b[prop2]);
+    if (__getOwnPropSymbols7)
+      for (var prop2 of __getOwnPropSymbols7(b)) {
+        if (__propIsEnum7.call(b, prop2))
+          __defNormalProp8(a, prop2, b[prop2]);
       }
     return a;
   };
-  var __spreadProps4 = (a, b) => __defProps4(a, __getOwnPropDescs4(b));
+  var __spreadProps5 = (a, b) => __defProps5(a, __getOwnPropDescs5(b));
   var ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
   var DB_META_KEY = "okazu_db_meta";
   var DB_CHUNK_PREFIX = "okazu_db_c_";
@@ -22403,7 +23031,7 @@ var __StreamLensGas = (() => {
         createdAt: now,
         expiresAt: now + OKAZU_RETENTION_MS
       };
-      db.posts[idx] = __spreadProps4(__spreadValues6({}, db.posts[idx]), {
+      db.posts[idx] = __spreadProps5(__spreadValues7({}, db.posts[idx]), {
         comments: [...db.posts[idx].comments, comment]
       });
       writeDbRaw(db);
@@ -22462,25 +23090,25 @@ var __StreamLensGas = (() => {
   }
 
   // src/gas/gas_server.ts
-  var __defProp8 = Object.defineProperty;
-  var __defProps5 = Object.defineProperties;
-  var __getOwnPropDescs5 = Object.getOwnPropertyDescriptors;
-  var __getOwnPropSymbols7 = Object.getOwnPropertySymbols;
-  var __hasOwnProp7 = Object.prototype.hasOwnProperty;
-  var __propIsEnum7 = Object.prototype.propertyIsEnumerable;
-  var __defNormalProp8 = (obj, key, value) => key in obj ? __defProp8(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
-  var __spreadValues7 = (a, b) => {
+  var __defProp9 = Object.defineProperty;
+  var __defProps6 = Object.defineProperties;
+  var __getOwnPropDescs6 = Object.getOwnPropertyDescriptors;
+  var __getOwnPropSymbols8 = Object.getOwnPropertySymbols;
+  var __hasOwnProp8 = Object.prototype.hasOwnProperty;
+  var __propIsEnum8 = Object.prototype.propertyIsEnumerable;
+  var __defNormalProp9 = (obj, key, value) => key in obj ? __defProp9(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
+  var __spreadValues8 = (a, b) => {
     for (var prop2 in b || (b = {}))
-      if (__hasOwnProp7.call(b, prop2))
-        __defNormalProp8(a, prop2, b[prop2]);
-    if (__getOwnPropSymbols7)
-      for (var prop2 of __getOwnPropSymbols7(b)) {
-        if (__propIsEnum7.call(b, prop2))
-          __defNormalProp8(a, prop2, b[prop2]);
+      if (__hasOwnProp8.call(b, prop2))
+        __defNormalProp9(a, prop2, b[prop2]);
+    if (__getOwnPropSymbols8)
+      for (var prop2 of __getOwnPropSymbols8(b)) {
+        if (__propIsEnum8.call(b, prop2))
+          __defNormalProp9(a, prop2, b[prop2]);
       }
     return a;
   };
-  var __spreadProps5 = (a, b) => __defProps5(a, __getOwnPropDescs5(b));
+  var __spreadProps6 = (a, b) => __defProps6(a, __getOwnPropDescs6(b));
   var DEFAULT_PASSWORD_HASH = "pbkdf2$10000$0f7087c41865c3fd0a1f2cc71db094c8$e36f11398ad5e3153e16e6e6d0485cf3c4c37a93f7d612c64afe8a992058a02a";
   var LOGIN_WINDOW_MS = 5 * 60 * 1e3;
   var MAX_LOGIN_ATTEMPTS_PER_WINDOW = 12;
@@ -22726,7 +23354,7 @@ var __StreamLensGas = (() => {
   function bridgeFetchText(url, headers = {}) {
     const res = bridgeFetchBinary(
       url,
-      __spreadValues7({ "User-Agent": DEFAULT_USER_AGENT, Accept: "*/*" }, headers),
+      __spreadValues8({ "User-Agent": DEFAULT_USER_AGENT, Accept: "*/*" }, headers),
       { timeoutSec: 12, maxBytes: 4 * 1024 * 1024 }
     );
     return {
@@ -22915,7 +23543,7 @@ var __StreamLensGas = (() => {
     const forceRefresh = ((_a5 = query.get("refresh")) != null ? _a5 : "") === "1";
     const existing = siteResponseCache.get(opts.cacheKey);
     if (!forceRefresh && (existing == null ? void 0 : existing.fresh)) {
-      return makeJsonResponse(200, __spreadProps5(__spreadValues7({}, existing.value), {
+      return makeJsonResponse(200, __spreadProps6(__spreadValues8({}, existing.value), {
         cached: true,
         cachedAt: existing.cachedAt
       }));
@@ -22931,12 +23559,12 @@ var __StreamLensGas = (() => {
             (_b = opts.staleGraceMs) != null ? _b : 6 * 60 * 60 * 1e3
           );
         }
-        return makeJsonResponse(200, __spreadProps5(__spreadValues7({}, outcome.payload), {
+        return makeJsonResponse(200, __spreadProps6(__spreadValues8({}, outcome.payload), {
           cached: false
         }));
       }
       if (existing) {
-        return makeJsonResponse(200, __spreadProps5(__spreadValues7({}, existing.value), {
+        return makeJsonResponse(200, __spreadProps6(__spreadValues8({}, existing.value), {
           cached: true,
           stale: true,
           cachedAt: existing.cachedAt
@@ -22945,7 +23573,7 @@ var __StreamLensGas = (() => {
       return makeJsonResponse((_c = outcome.status) != null ? _c : 200, outcome.payload);
     } catch (err) {
       if (existing) {
-        return makeJsonResponse(200, __spreadProps5(__spreadValues7({}, existing.value), {
+        return makeJsonResponse(200, __spreadProps6(__spreadValues8({}, existing.value), {
           cached: true,
           stale: true,
           cachedAt: existing.cachedAt
@@ -23027,7 +23655,7 @@ var __StreamLensGas = (() => {
           const opts = readFetcherOptions(reqHeaders);
           const result = fetchTargetPage("https://njavtv.com/ja/genres", opts);
           if (!result.ok) {
-            const avRes = fetchTargetPage("https://123av.com/ja/genres", __spreadProps5(__spreadValues7({}, opts), {
+            const avRes = fetchTargetPage("https://123av.com/ja/genres", __spreadProps6(__spreadValues8({}, opts), {
               allowedHosts: ["123av.com", "www.123av.com"]
             }));
             if (avRes.ok) {
@@ -23036,7 +23664,7 @@ var __StreamLensGas = (() => {
                 return { ok: true, payload: { ok: true, viaFlareSolverr: false, genres: genres2 } };
               }
             }
-            const javggRes = fetchTargetPage("https://javgg.net/jav/", __spreadProps5(__spreadValues7({}, opts), {
+            const javggRes = fetchTargetPage("https://javgg.net/jav/", __spreadProps6(__spreadValues8({}, opts), {
               allowedHosts: ["javgg.net", "www.javgg.net"]
             }));
             if (javggRes.ok) {
@@ -23100,7 +23728,7 @@ var __StreamLensGas = (() => {
               if (avSort && /^[a-zA-Z0-9_-]{1,32}$/.test(avSort)) {
                 avUrl.searchParams.set("sort", avSort);
               }
-              const avRes = fetchTargetPage(avUrl.toString(), __spreadProps5(__spreadValues7({}, opts), {
+              const avRes = fetchTargetPage(avUrl.toString(), __spreadProps6(__spreadValues8({}, opts), {
                 allowedHosts: ["123av.com", "www.123av.com"]
               }));
               if (avRes.ok) {
@@ -23254,7 +23882,7 @@ var __StreamLensGas = (() => {
             const avSearchUrl = new URL("https://123av.com/ja/search");
             avSearchUrl.searchParams.set("keyword", q);
             if (page > 1) avSearchUrl.searchParams.set("page", String(page));
-            const avRes = fetchTargetPage(avSearchUrl.toString(), __spreadProps5(__spreadValues7({}, opts), {
+            const avRes = fetchTargetPage(avSearchUrl.toString(), __spreadProps6(__spreadValues8({}, opts), {
               allowedHosts: ["123av.com", "www.123av.com"]
             }));
             if (avRes.ok) {
@@ -23282,7 +23910,7 @@ var __StreamLensGas = (() => {
             if (page > 1) {
               javggSearchUrl.pathname = `/page/${page}/`;
             }
-            const javggRes = fetchTargetPage(javggSearchUrl.toString(), __spreadProps5(__spreadValues7({}, opts), {
+            const javggRes = fetchTargetPage(javggSearchUrl.toString(), __spreadProps6(__spreadValues8({}, opts), {
               allowedHosts: ["javgg.net", "www.javgg.net"]
             }));
             if (javggRes.ok) {
@@ -23361,7 +23989,7 @@ var __StreamLensGas = (() => {
             const propSolver = (((_a22 = getScriptProps()) == null ? void 0 : _a22.getProperty("FLARESOLVERR_URL")) || "").trim();
             const hasSolver = Boolean(((_b2 = opts.flareSolverrUrl) == null ? void 0 : _b2.trim()) || propSolver);
             if (hasSolver) {
-              const result = fetchTargetPage(targetUrl, __spreadProps5(__spreadValues7({}, opts), {
+              const result = fetchTargetPage(targetUrl, __spreadProps6(__spreadValues8({}, opts), {
                 allowedHosts: [
                   "missav.ws",
                   "www.missav.ws",
@@ -23453,7 +24081,7 @@ var __StreamLensGas = (() => {
           },
           () => {
             const opts = readFetcherOptions(reqHeaders);
-            const result = fetchTargetPage(target.toString(), __spreadProps5(__spreadValues7({}, opts), {
+            const result = fetchTargetPage(target.toString(), __spreadProps6(__spreadValues8({}, opts), {
               allowedHosts: ["twrank.net", "www.twrank.net"]
             }));
             if (!result.ok) {
@@ -23566,7 +24194,7 @@ var __StreamLensGas = (() => {
           },
           () => {
             const opts = readFetcherOptions(reqHeaders);
-            const result = fetchTargetPage(target.toString(), __spreadProps5(__spreadValues7({}, opts), {
+            const result = fetchTargetPage(target.toString(), __spreadProps6(__spreadValues8({}, opts), {
               allowedHosts: ["jp.pornhub.com", "www.pornhub.com", "pornhub.com"]
             }));
             if (!result.ok) {
@@ -23635,7 +24263,7 @@ var __StreamLensGas = (() => {
           },
           () => {
             const opts = readFetcherOptions(reqHeaders);
-            const result = fetchTargetPage(targetUrl, __spreadProps5(__spreadValues7({}, opts), {
+            const result = fetchTargetPage(targetUrl, __spreadProps6(__spreadValues8({}, opts), {
               allowedHosts: ["momon-ga.com", "www.momon-ga.com"]
             }));
             if (!result.ok) {
@@ -23694,7 +24322,7 @@ var __StreamLensGas = (() => {
           },
           () => {
             const opts = readFetcherOptions(reqHeaders);
-            const result = fetchTargetPage(validated.toString(), __spreadProps5(__spreadValues7({}, opts), {
+            const result = fetchTargetPage(validated.toString(), __spreadProps6(__spreadValues8({}, opts), {
               allowedHosts: ["momon-ga.com", "www.momon-ga.com"]
             }));
             if (!result.ok) {
@@ -23720,7 +24348,7 @@ var __StreamLensGas = (() => {
               skipCache: detail.pageUrls.length === 0,
               payload: {
                 ok: true,
-                manga: __spreadProps5(__spreadValues7({}, detail), {
+                manga: __spreadProps6(__spreadValues8({}, detail), {
                   referer: "https://momon-ga.com/",
                   initialImages
                 })
@@ -23763,7 +24391,7 @@ var __StreamLensGas = (() => {
           },
           () => {
             const opts = readFetcherOptions(reqHeaders);
-            const result = fetchTargetPage(targetUrl, __spreadProps5(__spreadValues7({}, opts), {
+            const result = fetchTargetPage(targetUrl, __spreadProps6(__spreadValues8({}, opts), {
               allowedHosts: ["pashalism.com", "www.pashalism.com"]
             }));
             if (!result.ok) {
@@ -23822,7 +24450,7 @@ var __StreamLensGas = (() => {
           },
           () => {
             const opts = readFetcherOptions(reqHeaders);
-            const result = fetchTargetPage(validated.toString(), __spreadProps5(__spreadValues7({}, opts), {
+            const result = fetchTargetPage(validated.toString(), __spreadProps6(__spreadValues8({}, opts), {
               allowedHosts: ["pashalism.com", "www.pashalism.com"]
             }));
             if (!result.ok) {
@@ -23848,7 +24476,7 @@ var __StreamLensGas = (() => {
               skipCache: detail.pageUrls.length === 0,
               payload: {
                 ok: true,
-                manga: __spreadProps5(__spreadValues7({}, detail), {
+                manga: __spreadProps6(__spreadValues8({}, detail), {
                   referer: "https://pashalism.com/",
                   initialImages
                 })
@@ -23885,7 +24513,7 @@ var __StreamLensGas = (() => {
           },
           () => {
             const opts = readFetcherOptions(reqHeaders);
-            const result = fetchTargetPage(validated.toString(), __spreadProps5(__spreadValues7({}, opts), {
+            const result = fetchTargetPage(validated.toString(), __spreadProps6(__spreadValues8({}, opts), {
               allowedHosts: ["www.eropuru.com", "eropuru.com"]
             }));
             if (!result.ok) {
@@ -23946,7 +24574,7 @@ var __StreamLensGas = (() => {
           },
           () => {
             const opts = readFetcherOptions(reqHeaders);
-            const result = fetchTargetPage(validated.toString(), __spreadProps5(__spreadValues7({}, opts), {
+            const result = fetchTargetPage(validated.toString(), __spreadProps6(__spreadValues8({}, opts), {
               allowedHosts: ["www.eropuru.com", "eropuru.com"]
             }));
             if (!result.ok) {
@@ -23972,7 +24600,7 @@ var __StreamLensGas = (() => {
               skipCache: detail.pageUrls.length === 0,
               payload: {
                 ok: true,
-                manga: __spreadProps5(__spreadValues7({}, detail), {
+                manga: __spreadProps6(__spreadValues8({}, detail), {
                   referer: "https://www.eropuru.com/",
                   initialImages
                 })
@@ -24002,7 +24630,7 @@ var __StreamLensGas = (() => {
         () => {
           const hitomiBinary = (targetUrl, headers = {}, options = {}) => bridgeFetchBinary(
             targetUrl,
-            __spreadValues7({ "User-Agent": DEFAULT_USER_AGENT, Accept: "*/*" }, headers),
+            __spreadValues8({ "User-Agent": DEFAULT_USER_AGENT, Accept: "*/*" }, headers),
             options
           );
           const parsed = browseHitomi({ category, q, page }, bridgeFetchText, hitomiBinary);
@@ -24044,7 +24672,7 @@ var __StreamLensGas = (() => {
             skipCache: detail.pageUrls.length === 0,
             payload: {
               ok: true,
-              manga: __spreadProps5(__spreadValues7({}, detail), {
+              manga: __spreadProps6(__spreadValues8({}, detail), {
                 referer: HITOMI_REFERER,
                 initialImages
               })
@@ -24108,7 +24736,7 @@ var __StreamLensGas = (() => {
           () => {
             var _a22;
             const opts = readFetcherOptions(reqHeaders);
-            const result = fetchTargetPage(targetUrl, __spreadProps5(__spreadValues7({}, opts), {
+            const result = fetchTargetPage(targetUrl, __spreadProps6(__spreadValues8({}, opts), {
               allowedHosts: ["nukibooks.com", "www.nukibooks.com"]
             }));
             if (!result.ok) {
@@ -24134,7 +24762,7 @@ var __StreamLensGas = (() => {
                 try {
                   const wRes = fetch(`${workerBase}/api/cf/nukibooks/pages`, {
                     method: "POST",
-                    headers: __spreadValues7({
+                    headers: __spreadValues8({
                       "Content-Type": "application/json"
                     }, buildWorkerForwardHeaders(reqHeaders)),
                     body: JSON.stringify({ urls: batch, referer: "https://nukibooks.com/" })
@@ -24162,7 +24790,7 @@ var __StreamLensGas = (() => {
             }
             const itemsWithBase64 = parsed.items.map((item) => {
               var _a32, _b2;
-              return __spreadProps5(__spreadValues7({}, item), {
+              return __spreadProps6(__spreadValues8({}, item), {
                 thumbnail: item.thumbnail ? (_b2 = (_a32 = thumbMap.get(item.thumbnail)) != null ? _a32 : originMap.get(item.thumbnail)) != null ? _b2 : item.thumbnail : ""
               });
             });
@@ -24229,7 +24857,7 @@ var __StreamLensGas = (() => {
           },
           () => {
             const opts = readFetcherOptions(reqHeaders);
-            const result = fetchTargetPage(validated.toString(), __spreadProps5(__spreadValues7({}, opts), {
+            const result = fetchTargetPage(validated.toString(), __spreadProps6(__spreadValues8({}, opts), {
               allowedHosts: ["nukibooks.com", "www.nukibooks.com"]
             }));
             if (!result.ok) {
@@ -24251,7 +24879,7 @@ var __StreamLensGas = (() => {
               try {
                 const wRes = fetch(`${workerBase}/api/cf/nukibooks/pages`, {
                   method: "POST",
-                  headers: __spreadValues7({
+                  headers: __spreadValues8({
                     "Content-Type": "application/json"
                   }, buildWorkerForwardHeaders(reqHeaders)),
                   body: JSON.stringify({ urls: firstTargets, referer: "https://nukibooks.com/" })
@@ -24276,7 +24904,7 @@ var __StreamLensGas = (() => {
               skipCache: detail.pageUrls.length === 0,
               payload: {
                 ok: true,
-                manga: __spreadProps5(__spreadValues7({}, detail), {
+                manga: __spreadProps6(__spreadValues8({}, detail), {
                   referer: "https://nukibooks.com/",
                   initialImages
                 })
@@ -24318,7 +24946,7 @@ var __StreamLensGas = (() => {
           return {
             ok: true,
             skipCache: result.items.length === 0 && !q,
-            payload: __spreadValues7({
+            payload: __spreadValues8({
               ok: true,
               items: result.items,
               pagination: result.pagination
@@ -24396,7 +25024,7 @@ var __StreamLensGas = (() => {
           },
           () => {
             const opts = readFetcherOptions(reqHeaders);
-            const result = fetchTargetPage(targetUrl, __spreadProps5(__spreadValues7({}, opts), {
+            const result = fetchTargetPage(targetUrl, __spreadProps6(__spreadValues8({}, opts), {
               allowedHosts: ["www.xvideos.com", "xvideos.com"]
             }));
             if (!result.ok) {
@@ -24458,7 +25086,7 @@ var __StreamLensGas = (() => {
           () => {
             var _a22;
             if (hasDirectCreds) {
-              const result = fetchTargetPage(targetUrl, __spreadProps5(__spreadValues7({}, opts), {
+              const result = fetchTargetPage(targetUrl, __spreadProps6(__spreadValues8({}, opts), {
                 allowedHosts: ["jable.tv", "www.jable.tv"]
               }));
               if (result.ok) {
@@ -24539,7 +25167,7 @@ var __StreamLensGas = (() => {
           },
           () => {
             const opts = readFetcherOptions(reqHeaders);
-            const directRes = fetchTargetPage(targetUrl, __spreadProps5(__spreadValues7({}, opts), {
+            const directRes = fetchTargetPage(targetUrl, __spreadProps6(__spreadValues8({}, opts), {
               allowedHosts: ["jp.xsz-av.com", "xsz-av.com", "www.xsz-av.com"]
             }));
             if (directRes.ok) {
@@ -24562,7 +25190,7 @@ var __StreamLensGas = (() => {
               }
             }
             const fallbackUrl = q ? `https://123av.com/ja/search?keyword=${encodeURIComponent(q)}${page > 1 ? `&page=${page}` : ""}` : `https://123av.com/ja/uncensored${page > 1 ? `?page=${page}` : ""}`;
-            const avRes = fetchTargetPage(fallbackUrl, __spreadProps5(__spreadValues7({}, opts), {
+            const avRes = fetchTargetPage(fallbackUrl, __spreadProps6(__spreadValues8({}, opts), {
               allowedHosts: ["123av.com", "www.123av.com"]
             }));
             if (avRes.ok) {
@@ -24625,7 +25253,7 @@ var __StreamLensGas = (() => {
                 searchStart: String(page),
                 searchMatchTitle: "and"
               });
-              result = fetchHkenPage("https://www.h-ken.net/txt/search/", __spreadProps5(__spreadValues7({}, opts), {
+              result = fetchHkenPage("https://www.h-ken.net/txt/search/", __spreadProps6(__spreadValues8({}, opts), {
                 method: "POST",
                 body: form.toString()
               }));
@@ -24648,7 +25276,7 @@ var __StreamLensGas = (() => {
             }
             const parsed = parseHkenListFromHtml(result.html, page);
             const itemsWithB64 = attachBase64Thumbnails(
-              parsed.items.map((item) => __spreadProps5(__spreadValues7({}, item), { thumbnail: item.thumbnail || "" })),
+              parsed.items.map((item) => __spreadProps6(__spreadValues8({}, item), { thumbnail: item.thumbnail || "" })),
               8,
               "https://www.h-ken.net/"
             );
@@ -24781,7 +25409,7 @@ var __StreamLensGas = (() => {
           () => {
             var _a22;
             const opts = readFetcherOptions(reqHeaders);
-            const result = fetchTargetPage(targetUrl, __spreadProps5(__spreadValues7({}, opts), {
+            const result = fetchTargetPage(targetUrl, __spreadProps6(__spreadValues8({}, opts), {
               allowedHosts: ["min-h.com", "www.min-h.com"]
             }));
             if (!result.ok) {
@@ -24798,7 +25426,7 @@ var __StreamLensGas = (() => {
             }
             const parsed = parseMinhListFromHtml(result.html, page);
             const itemsWithB64 = attachBase64Thumbnails(
-              parsed.items.map((item) => __spreadProps5(__spreadValues7({}, item), { thumbnail: item.thumbnail || "" })),
+              parsed.items.map((item) => __spreadProps6(__spreadValues8({}, item), { thumbnail: item.thumbnail || "" })),
               8,
               "https://min-h.com/"
             );
@@ -24845,7 +25473,7 @@ var __StreamLensGas = (() => {
           },
           () => {
             const opts = readFetcherOptions(reqHeaders);
-            const result = fetchTargetPage(validated.toString(), __spreadProps5(__spreadValues7({}, opts), {
+            const result = fetchTargetPage(validated.toString(), __spreadProps6(__spreadValues8({}, opts), {
               allowedHosts: ["min-h.com", "www.min-h.com"]
             }));
             if (!result.ok) {
@@ -24911,7 +25539,7 @@ var __StreamLensGas = (() => {
           try {
             const workerRes = fetch(`${workerBase}/api/cf/nukibooks/pages`, {
               method: "POST",
-              headers: __spreadValues7({
+              headers: __spreadValues8({
                 "Content-Type": "application/json"
               }, buildWorkerForwardHeaders(reqHeaders)),
               body: JSON.stringify({ urls: safeUrls, referer })
@@ -25219,7 +25847,7 @@ var __StreamLensGas = (() => {
           mimeType: parsedBody.mimeType,
           fileSize: parsedBody.fileSize
         });
-        return makeJsonResponse(200, __spreadValues7({ ok: true }, result));
+        return makeJsonResponse(200, __spreadValues8({ ok: true }, result));
       } catch (err) {
         return makeJsonResponse(400, {
           ok: false,
@@ -25234,7 +25862,7 @@ var __StreamLensGas = (() => {
           index: parsedBody.index,
           dataBase64: parsedBody.dataBase64
         });
-        return makeJsonResponse(200, __spreadValues7({ ok: true }, result));
+        return makeJsonResponse(200, __spreadValues8({ ok: true }, result));
       } catch (err) {
         return makeJsonResponse(400, {
           ok: false,
@@ -25266,7 +25894,7 @@ var __StreamLensGas = (() => {
           page: Number(query.get("page")) || 1,
           limit: Number(query.get("limit")) || 18
         });
-        return makeJsonResponse(200, __spreadValues7({ ok: true }, result));
+        return makeJsonResponse(200, __spreadValues8({ ok: true }, result));
       } catch (err) {
         return makeJsonResponse(500, {
           ok: false,
@@ -25298,7 +25926,7 @@ var __StreamLensGas = (() => {
           author: parsedBody.author,
           body: parsedBody.body
         });
-        return makeJsonResponse(201, __spreadValues7({ ok: true }, result));
+        return makeJsonResponse(201, __spreadValues8({ ok: true }, result));
       } catch (err) {
         return makeJsonResponse(400, {
           ok: false,
@@ -25460,7 +26088,8 @@ var __StreamLensGas = (() => {
       }
       const upstream = bridgeFetchBinary(targetRaw, reqHeaders, {
         timeoutSec: 20,
-        maxBytes: 20 * 1024 * 1024
+        maxBytes: 20 * 1024 * 1024,
+        asBase64: true
       });
       if (!upstream.ok) {
         return {
@@ -25502,6 +26131,22 @@ var __StreamLensGas = (() => {
           contentType: m3u8Type,
           isM3u8: true,
           bodyText: rewritten
+        };
+      }
+      const hasPngPrefix = upstream.buffer.length >= 4 && upstream.buffer[0] === 137 && upstream.buffer[1] === 80 && upstream.buffer[2] === 78 && upstream.buffer[3] === 71;
+      if (!hasPngPrefix && typeof upstream.base64 === "string" && upstream.base64.length > 0) {
+        let fastType = contentType || "application/octet-stream";
+        if ((lowerUrl.includes(".jpeg") || lowerUrl.includes(".jpg") || lowerUrl.includes(".png") || contentType.startsWith("image/")) && upstream.buffer.length > 0 && upstream.buffer[0] === 71) {
+          fastType = "video/mp2t";
+        }
+        return {
+          ok: true,
+          status: upstream.status === 206 ? 206 : 200,
+          contentType: fastType,
+          contentRange: upstream.contentRange || void 0,
+          acceptRanges: upstream.acceptRanges || void 0,
+          isM3u8: false,
+          bodyBase64: upstream.base64
         };
       }
       const strippedPng = stripDisguisedPngHeader(upstream.buffer);
