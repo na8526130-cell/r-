@@ -189,28 +189,192 @@ export type SiteId =
   | 'jable'
   | 'xszav'
   | 'twrank'
+  | 'twidouga'
   | 'stripchat'
+  | 'eporner'
+  | 'xhamster'
+  | 'rule34video'
+  | 'redgifs'
+  | 'asmr'
   | 'momonga'
   | 'hitomi'
   | 'nukibooks'
   | 'mangaraw'
+  | 'nhentai'
+  | 'ehentai'
   | 'pashalism'
   | 'eropuru'
   | 'pokakito'
+  | 'booru'
   | 'hken'
   | 'minh'
+  | 'longnovel'
   | 'pornhub'
   | 'njavtv';
+
+export interface AsmrWorkItem {
+  id: number;
+  sourceId: string;
+  title: string;
+  circleName: string;
+  vas: string[];
+  tags: string[];
+  thumbnail: string;
+  releaseDate?: string;
+  dlCount?: number;
+  durationSec?: number;
+  rateAvg?: number;
+  hasSubtitle?: boolean;
+}
+
+export interface AsmrTrackNode {
+  type: 'folder' | 'audio' | 'text' | 'image' | 'other';
+  title: string;
+  hash?: string;
+  durationSec?: number;
+  sizeBytes?: number;
+  mediaStreamUrl?: string;
+  mediaDownloadUrl?: string;
+  children?: AsmrTrackNode[];
+}
+
+export interface AsmrDetail {
+  work: AsmrWorkItem;
+  tracks: AsmrTrackNode[];
+}
+
+export interface RedgifItem {
+  id: string;
+  title: string;
+  thumbnail: string;
+  hdUrl: string;
+  sdUrl: string;
+  durationSec: number;
+  hasAudio: boolean;
+  tags: string[];
+  userName: string;
+  likes?: number;
+}
+
+export interface BooruPostItem {
+  id: string;
+  source: 'xbooru' | 'yandere';
+  title: string;
+  thumbnail: string;
+  imageUrl: string;
+  rating: 'explicit' | 'questionable' | 'safe';
+  width: number;
+  height: number;
+  score: number;
+  tags: string[];
+  isAnimated: boolean;
+}
+
+export interface LongNovelItem {
+  id: string;
+  source: 'pixiv' | 'kakuyomu';
+  title: string;
+  author: string;
+  synopsis: string;
+  tags: string[];
+  seriesId?: string;
+  seriesTitle?: string;
+  episodeCount: number;
+  charCount?: number;
+  url: string;
+  thumbnail?: string;
+  updatedAt?: string;
+}
+
+export interface LongNovelChapter {
+  id: string;
+  title: string;
+  order: number;
+  url: string;
+}
+
+export interface LongNovelDetail {
+  id: string;
+  source: 'pixiv' | 'kakuyomu';
+  title: string;
+  author: string;
+  seriesId?: string;
+  seriesTitle?: string;
+  tags: string[];
+  url: string;
+  chapterTitle: string;
+  chapterOrder: number;
+  chapters: LongNovelChapter[];
+  paragraphs: string[];
+}
 
 export type ActiveTab =
   | 'portal'
   | 'browse'
   | 'okazu'
+  | 'bunse'
   | 'manga'
   | 'novel'
   | 'player'
   | 'downloads'
   | 'settings';
+
+export type BunseCategory = '1on1' | 'group' | 'nari' | 'free';
+
+export type BunseRole = 'seme' | 'uke' | 'liba' | 'unspecified';
+
+export type BunseMessageKind = 'talk' | 'action' | 'system';
+
+export interface BunseParticipant {
+  participantId: string;
+  nickname: string;
+  role: BunseRole;
+  joinedAt: number;
+}
+
+export interface BunseMessage {
+  id: string;
+  clientMsgId?: string;
+  roomId: string;
+  senderId: string;
+  senderName: string;
+  senderRole: BunseRole;
+  kind: BunseMessageKind;
+  body: string;
+  createdAt: number;
+}
+
+export interface BunseRoom {
+  id: string;
+  title: string;
+  category: BunseCategory;
+  intro: string;
+  maxParticipants: number;
+  hasPasscode: boolean;
+  isMatchedPair?: boolean;
+  participantCount: number;
+  participants: BunseParticipant[];
+  lastMessageAt: number;
+  lastMessagePreview?: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface BunseRoomDetailResponse {
+  ok: boolean;
+  room: BunseRoom;
+  messages: BunseMessage[];
+  joined: boolean;
+  error?: string;
+}
+
+export interface BunseMatchStatus {
+  status: 'idle' | 'waiting' | 'matched';
+  queueCount: number;
+  roomId?: string;
+  room?: BunseRoom;
+  waitingSince?: number;
+}
 
 export type OkazuCategory = 'image' | 'manga' | 'text' | 'video';
 

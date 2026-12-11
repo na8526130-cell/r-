@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { WebSocket } from 'ws';
 import {
   GasSimulatorEnvironment,
   type MockUpstreamRequest,
   type MockUpstreamResponse,
 } from '../gas-sim/runtime.ts';
+import { createApiApp, verifyAuthToken } from '../src/server/app.ts';
+import { attachBunseWebSocketServer } from '../src/server/bunse_ws.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -924,6 +929,443 @@ function createComprehensiveMockUpstream(state: {
       };
     }
 
+    // 21. ASMR.one (works + tracks + Range Base64 audio)
+    if (host.includes('asmr-200.com') || host.includes('asmr.one')) {
+      if (u.pathname.includes('/api/works/100501')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            id: 100501,
+            source_id: 'RJ100501',
+            title: 'テスト耳かきASMR作品',
+            name: 'テストサークル',
+            vas: [{ name: '声優A' }],
+            tags: [{ name: '耳かき', i18n: { 'ja-jp': { name: '耳かき' } } }],
+            mainCoverUrl: 'https://cdn-img.asmr-200.com/cover100501.png',
+            dl_count: 4200,
+            duration: 1800,
+            rate_average_2dp: 4.9,
+          }),
+        };
+      }
+      if (u.pathname.includes('/api/tracks/100501')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify([
+            {
+              type: 'folder',
+              title: 'MP3',
+              children: [
+                {
+                  type: 'audio',
+                  title: 'track01.mp3',
+                  hash: '100501/0',
+                  duration: 120,
+                  size: 16,
+                  mediaStreamUrl: 'https://api.asmr-200.com/api/media/stream/100501/0',
+                },
+              ],
+            },
+          ]),
+        };
+      }
+      if (u.pathname.includes('/api/media/stream/100501/0')) {
+        const audioPayload = Buffer.alloc(300 * 1024, 0x41);
+        Buffer.from('ID3_ASMR_AUDIO_300K').copy(audioPayload);
+        const rangeHeader = req.headers.Range || req.headers.range || '';
+        const m = rangeHeader.match(/bytes=(\d+)-(\d+)/i);
+        if (m) {
+          const start = Number.parseInt(m[1], 10);
+          const end = Math.min(audioPayload.length - 1, Number.parseInt(m[2], 10));
+          return {
+            status: 206,
+            headers: {
+              'content-type': 'audio/mpeg',
+              'content-range': `bytes ${start}-${end}/${audioPayload.length}`,
+              'accept-ranges': 'bytes',
+            },
+            body: audioPayload.subarray(start, end + 1),
+          };
+        }
+        return {
+          status: 200,
+          headers: { 'content-type': 'audio/mpeg', 'accept-ranges': 'bytes' },
+          body: audioPayload,
+        };
+      }
+      return {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          works: [
+            {
+              id: 100501,
+              source_id: 'RJ100501',
+              title: 'テスト耳かきASMR作品',
+              name: 'テストサークル',
+              vas: [{ name: '声優A' }],
+              tags: [{ name: '耳かき', i18n: { 'ja-jp': { name: '耳かき' } } }],
+              mainCoverUrl: 'https://cdn-img.asmr-200.com/cover100501.png',
+              dl_count: 4200,
+              duration: 1800,
+              rate_average_2dp: 4.9,
+            },
+          ],
+          pagination: { currentPage: 1, pageSize: 20, totalCount: 1 },
+        }),
+      };
+    }
+
+    // 22. Eporner
+    if (host.includes('eporner.com')) {
+      if (u.pathname.includes('/api/v2/video/search')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            total_pages: 2,
+            videos: [
+              {
+                id: 'ep123abc',
+                title: 'Eporner HD テスト動画',
+                url: 'https://www.eporner.com/video-ep123abc/test-video/',
+                length_min: '18:45',
+                default_thumb: { src: 'https://cdn-img.eporner.com/ep1.png' },
+              },
+            ],
+          }),
+        };
+      }
+      if (u.pathname.includes('/xhr/video/ep123abc')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            duration: 1125,
+            sources: {
+              mp4: {
+                '1080p': { src: 'https://cdn.eporner.com/1080p.mp4', labelShort: '1080p' },
+                '720p': { src: 'https://cdn.eporner.com/720p.mp4', labelShort: '720p' },
+              },
+            },
+          }),
+        };
+      }
+      return {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+        body: `
+          <html>
+            <head>
+              <meta property="og:title" content="Eporner HD テスト動画" />
+              <meta property="og:image" content="https://cdn-img.eporner.com/ep1.png" />
+            </head>
+            <body>
+              <script>
+                EP.video.player.vid = 'ep123abc';
+                EP.video.player.hash = '0123456789abcdef0123456789abcdef';
+              </script>
+            </body>
+          </html>
+        `,
+      };
+    }
+
+    // 23. xHamster
+    if (host.includes('xhamster.com')) {
+      if (u.pathname.includes('/videos/')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+          body: `
+            <html>
+              <head><meta property="og:title" content="xHamster 動画詳細" /></head>
+              <body>
+                <script>
+                  window.initials={"videoModel":{"duration":605,"tags":[{"name":"Japanese"}]},"xplayerSettings":{"sources":{"hls":{"h264":{"url":"https://cdn.xhamster.com/master.m3u8"}}}}};
+                </script>
+              </body>
+            </html>
+          `,
+        };
+      }
+      return {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+        body: `
+          <html><body>
+            <script>
+              window.initials={"layoutPage":{"videoThumbProps":[{"id":555,"title":"xHamster テスト動画","pageURL":"https://jp.xhamster.com/videos/test-xh-555","thumbURL":"https://cdn-img.xhamster.com/xh555.png","duration":605}]}};
+            </script>
+          </body></html>
+        `,
+      };
+    }
+
+    // 24. Rule34Video
+    if (host.includes('rule34video.com')) {
+      if (u.pathname.includes('/video/88801/')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+          body: `
+            <html>
+              <head><meta property="og:image" content="https://cdn-img.rule34video.com/r34p.png" /></head>
+              <body>
+                <h1>3D アニメテスト作品</h1>
+                <script>var v="https://rule34video.com/get_file/1/abc/88801_720p.mp4";</script>
+              </body>
+            </html>
+          `,
+        };
+      }
+      return {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+        body: `
+          <html><body>
+            <div class="item thumb">
+              <a href="https://rule34video.com/video/88801/test-3d/" title="3D アニメテスト作品">
+                <img data-original="https://cdn-img.rule34video.com/r34.png" />
+              </a>
+              <div class="time">03:15</div>
+            </div>
+          </body></html>
+        `,
+      };
+    }
+
+    // 25. Twidouga
+    if (host.includes('twidouga.net')) {
+      return {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+        body: `
+          <html><body>
+            <div class="rank-item" data-id="1" data-video="https://video.twimg.com/ext_tw_video/999/pu/vid/720x1280/sample.mp4" data-image="https://cdn-img.twidouga.net/t1.png" data-url="https://x.com/user/status/999">
+              <img src="https://cdn-img.twidouga.net/t1.png" />
+            </div>
+          </body></html>
+        `,
+      };
+    }
+
+    // 26. RedGIFs
+    if (host.includes('redgifs.com')) {
+      if (u.pathname.includes('/v2/auth/temporary')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ token: 'mock_redgifs_guest_jwt' }),
+        };
+      }
+      return {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          pages: 3,
+          gifs: [
+            {
+              id: 'rgtest001',
+              description: 'RedGIFs 縦ループテスト',
+              duration: 12.4,
+              hasAudio: true,
+              likes: 320,
+              userName: 'creatorA',
+              tags: ['anime', 'loop'],
+              urls: {
+                hd: 'https://media.redgifs.com/RgTest001.mp4',
+                sd: 'https://media.redgifs.com/RgTest001-mobile.mp4',
+                poster: 'https://cdn-img.redgifs.com/RgTest001-poster.png',
+              },
+            },
+          ],
+        }),
+      };
+    }
+
+    // 27. Booru (Xbooru & Yande.re)
+    if (host.includes('xbooru.com') || host.includes('yande.re')) {
+      return {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify([
+          {
+            id: 7001,
+            tags: 'maid stockings',
+            rating: host.includes('yande.re') ? 'e' : 'explicit',
+            width: 1200,
+            height: 1600,
+            score: 88,
+            preview_url: `https://cdn-img.${host.includes('yande.re') ? 'yande.re' : 'xbooru.com'}/prev7001.png`,
+            sample_url: `https://img.xbooru.com/sample7001.png`,
+            file_url: `https://img.xbooru.com/full7001.gif`,
+          },
+        ]),
+      };
+    }
+
+    // 28. nhentai
+    if (host.includes('nhentai.net')) {
+      if (u.pathname.includes('/api/v2/galleries/450001')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            id: 450001,
+            title: { japanese: 'nhentai テスト同人誌', english: 'nhentai Test' },
+            tags: [{ name: 'japanese', type: 'language' }, { name: 'sensei', type: 'artist' }],
+            pages: [{ path: 'galleries/99001/1.png' }, { path: 'galleries/99001/2.png' }],
+          }),
+        };
+      }
+      return {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          num_pages: 5,
+          result: [
+            {
+              id: 450001,
+              japanese_title: 'nhentai テスト同人誌',
+              thumbnail: 'galleries/99001/thumb.png',
+              num_pages: 2,
+              num_favorites: 150,
+            },
+          ],
+        }),
+      };
+    }
+
+    // 29. E-Hentai
+    if (host.includes('e-hentai.org')) {
+      if (u.pathname.startsWith('/s/')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+          body: '<html><body><img id="img" src="https://cdn-img.ehgt.org/page1.png" /></body></html>',
+        };
+      }
+      if (u.pathname.includes('/g/300001/')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+          body: `
+            <html><body>
+              <h1 id="gj">E-Hentai テストCG集</h1>
+              <div id="taglist"><table><tr><td class="tc">artist:</td><td><a>cg_artist</a></td></tr></table></div>
+              <div id="gdt"><a href="https://e-hentai.org/s/1111111111/300001-1">1</a></div>
+            </body></html>
+          `,
+        };
+      }
+      return {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+        body: `
+          <html><body>
+            <table class="itg">
+              <tr>
+                <td><div class="cn">Artist CG</div></td>
+                <td class="glthumb"><img data-src="https://cdn-img.e-hentai.org/eh300001.png" /></td>
+                <td><a href="https://e-hentai.org/g/300001/abcdef1234/"><div class="glink">E-Hentai テストCG集</div></a></td>
+              </tr>
+            </table>
+          </body></html>
+        `,
+      };
+    }
+
+    // 30. Long R18 Novel (Pixiv & Kakuyomu)
+    if (host.includes('pixiv.net')) {
+      if (u.pathname.includes('/ajax/novel/series_content/')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            body: {
+              page: {
+                seriesContents: [
+                  { id: '9001', title: '第1話 序章' },
+                  { id: '9002', title: '第2話 展開' },
+                ],
+              },
+            },
+          }),
+        };
+      }
+      if (u.pathname.includes('/ajax/novel/9001')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            body: {
+              id: '9001',
+              title: '第1話 序章',
+              userName: 'ピクシブ作者',
+              content: '本文の第一段落です。[newpage]次ページの本文です。',
+              seriesNavData: { seriesId: '8001', title: '長編テストシリーズ' },
+              tags: { tags: [{ tag: 'R-18' }] },
+            },
+          }),
+        };
+      }
+      return {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          body: {
+            novel: {
+              total: 1,
+              data: [
+                {
+                  id: '9001',
+                  title: '長編テスト小説',
+                  userName: 'ピクシブ作者',
+                  description: 'あらすじテスト',
+                  tags: ['R-18', '純愛'],
+                  seriesId: '8001',
+                  seriesTitle: '長編テストシリーズ',
+                  textCount: 12000,
+                },
+              ],
+            },
+          },
+        }),
+      };
+    }
+
+    if (host.includes('kakuyomu.jp')) {
+      return {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+        body: `
+          <html><body>
+            <script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+              props: {
+                pageProps: {
+                  __APOLLO_STATE__: {
+                    'UserAccount:1': { name: 'kakuyomu_user', activityName: 'カクヨム作家' },
+                    'Work:168001': {
+                      id: '168001',
+                      title: 'カクヨム連載小説',
+                      author: { __ref: 'UserAccount:1' },
+                      tagLabels: ['恋愛', '長編'],
+                      publicEpisodeCount: 12,
+                      totalCharacterCount: 54000,
+                      catchphrase: '連載テストあらすじ',
+                    },
+                  },
+                },
+              },
+            })}</script>
+          </body></html>
+        `,
+      };
+    }
+
     return {
       status: 404,
       headers: { 'content-type': 'text/plain' },
@@ -971,12 +1413,23 @@ test('1. Build artifacts integrity & exact UI/copy preservation', () => {
     'ぱしゃりずむ',
     'エロプル',
     'ポッカキット',
+    '匿名文セ',
     'エチケン',
     'min-h',
     'おかず共有',
+    'ASMR.one',
+    'Rule34Video',
+    'Eporner',
+    'xHamster',
+    'Twidouga',
+    'RedGIFs',
+    'nhentai',
+    'E-Hentai',
+    '長編R18小説',
   ]) {
     assert.ok(html.includes(label), `Missing exact UI label "${label}" in gas/Index.html`);
   }
+  assert.ok(!html.includes('どこでもエロゲーム'), 'どこでもエロゲーム should be removed from gas/Index.html');
 
   const codeGs = fs.readFileSync(codeGsPath, 'utf8');
   for (const fn of [
@@ -3428,6 +3881,572 @@ test('20. Pokakito (po-kaki-to.com) GAS routes, movie.php resolution, Base64 con
   assert.equal(Buffer.from(mp4Range.bodyBase64 || '', 'base64').toString('utf8'), '00000018');
   const mp4UpstreamCall = sim.upstreamCallLog.find((c) => c.url.includes('movie2.po-kaki-to.com/41142.mp4'));
   assert.equal(mp4UpstreamCall?.headers.Referer, 'https://www.po-kaki-to.com/');
+});
+
+test('21. 匿名文セ (Bunse): GAS RPC routes & real Node WebSocket 1-on-1 matching / rooms / typing / isolation', async () => {
+  const pw = 'bunse-gas-ws-test-pw';
+  const sim = new GasSimulatorEnvironment({
+    initialScriptProperties: {
+      APP_PASSWORD_HASH: makeTestPasswordHash(pw),
+    },
+    upstreamHandler: createComprehensiveMockUpstream({
+      njavCalls: 0,
+      hkenSolved: false,
+      cfSolved: false,
+      failNukibooks: false,
+      pashalismEmpty: false,
+      bigListCount: 0,
+    }),
+  });
+  const token = loginInSim(sim, pw);
+  const hdrs = { 'Content-Type': 'application/json', ...authHeader(token) };
+
+  // 1. GAS RPC: Create passcode-protected room & verify passcodeHash is never exposed
+  const createRes = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'POST',
+    path: '/api/bunse/rooms',
+    headers: hdrs,
+    body: JSON.stringify({
+      participantId: 'gas_user_alpha_01',
+      nickname: 'アルファ',
+      role: 'seme',
+      title: '秘密のロールプレイルーム',
+      category: 'nari',
+      maxParticipants: 4,
+      passcode: 'secret123',
+      intro: '甘々シチュ歓迎',
+    }),
+  });
+  assert.equal(createRes.status, 201);
+  assert.equal(createRes.json.ok, true);
+  assert.equal(createRes.json.room.hasPasscode, true);
+  assert.equal(createRes.json.room.passcodeHash, undefined);
+  assert.equal(createRes.json.room.passcodeSalt, undefined);
+  const gasRoomId = createRes.json.room.id as string;
+
+  // Wrong passcode rejected
+  const badJoin = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'POST',
+    path: `/api/bunse/rooms/${gasRoomId}/join`,
+    headers: hdrs,
+    body: JSON.stringify({
+      participantId: 'gas_user_beta_02',
+      nickname: 'ベータ',
+      role: 'uke',
+      passcode: 'wrong',
+    }),
+  });
+  assert.equal(badJoin.status, 400);
+  assert.equal(badJoin.json.ok, false);
+
+  // Correct passcode succeeds
+  const goodJoin = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'POST',
+    path: `/api/bunse/rooms/${gasRoomId}/join`,
+    headers: hdrs,
+    body: JSON.stringify({
+      participantId: 'gas_user_beta_02',
+      nickname: 'ベータ',
+      role: 'uke',
+      passcode: 'secret123',
+    }),
+  });
+  assert.equal(goodJoin.status, 200);
+  assert.equal(goodJoin.json.ok, true);
+  assert.equal(goodJoin.json.room.participantCount, 2);
+
+  // Idempotent message + typing indicator in GAS
+  const msg1 = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'POST',
+    path: `/api/bunse/rooms/${gasRoomId}/messages`,
+    headers: hdrs,
+    body: JSON.stringify({
+      participantId: 'gas_user_beta_02',
+      kind: 'action',
+      body: 'そっと近づく',
+      clientMsgId: 'client_msg_01',
+    }),
+  });
+  assert.equal(msg1.status, 201);
+  const msg1Dup = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'POST',
+    path: `/api/bunse/rooms/${gasRoomId}/messages`,
+    headers: hdrs,
+    body: JSON.stringify({
+      participantId: 'gas_user_beta_02',
+      kind: 'action',
+      body: 'そっと近づく',
+      clientMsgId: 'client_msg_01',
+    }),
+  });
+  assert.equal(msg1Dup.json.message.id, msg1.json.message.id);
+
+  // 1-on-1 matching in GAS pairs compatible real users & keeps matched room out of public directory
+  const m1 = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'POST',
+    path: '/api/bunse/match/join',
+    headers: hdrs,
+    body: JSON.stringify({
+      participantId: 'gas_match_user_1',
+      nickname: '待ち人A',
+      role: 'seme',
+      desiredRole: 'uke',
+      tags: ['甘々'],
+    }),
+  });
+  assert.equal(m1.json.status, 'waiting');
+
+  const m2 = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'POST',
+    path: '/api/bunse/match/join',
+    headers: hdrs,
+    body: JSON.stringify({
+      participantId: 'gas_match_user_2',
+      nickname: '待ち人B',
+      role: 'uke',
+      desiredRole: 'seme',
+      tags: ['甘々'],
+    }),
+  });
+  assert.equal(m2.json.status, 'matched');
+  assert.ok(m2.json.roomId);
+
+  const listAfterMatch = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/bunse/rooms',
+    headers: authHeader(token),
+  });
+  assert.ok(
+    !listAfterMatch.json.rooms.some((r: { id: string }) => r.id === m2.json.roomId),
+    'Matched private 1-on-1 room must not leak into public directory',
+  );
+
+  // 2. Real Node.js Express + WebSocket integration test
+  const prevDataDir = process.env.BUNSE_DATA_DIR;
+  const prevAppPwHash = process.env.APP_PASSWORD_HASH;
+  const tmpBunseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bunse_ws_test_'));
+  process.env.BUNSE_DATA_DIR = tmpBunseDir;
+  process.env.APP_PASSWORD_HASH = makeTestPasswordHash(pw);
+
+  const apiApp = createApiApp();
+  const server = http.createServer(apiApp);
+  attachBunseWebSocketServer(server, verifyAuthToken);
+
+  try {
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    const wsBase = `ws://127.0.0.1:${addr.port}/ws/bunse`;
+
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: pw }),
+    });
+    const loginJson = (await loginRes.json()) as { ok: boolean; token: string };
+    assert.equal(loginJson.ok, true);
+    const nodeToken = loginJson.token;
+
+    // Unauthorized WebSocket upgrade is rejected
+    await assert.rejects(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          const badWs = new WebSocket(`${wsBase}?token=invalid_token`);
+          badWs.on('open', () => {
+            badWs.close();
+            resolve();
+          });
+          badWs.on('error', (err) => reject(err));
+        }),
+    );
+
+    const openWs = (pid: string) =>
+      new Promise<{ ws: WebSocket; queue: Array<Record<string, unknown>> }>((resolve, reject) => {
+        const ws = new WebSocket(`${wsBase}?token=${encodeURIComponent(nodeToken)}`);
+        const queue: Array<Record<string, unknown>> = [];
+        ws.on('message', (buf) => {
+          queue.push(JSON.parse(buf.toString('utf8')) as Record<string, unknown>);
+        });
+        ws.on('open', () => {
+          ws.send(JSON.stringify({ type: 'auth', participantId: pid }));
+          resolve({ ws, queue });
+        });
+        ws.on('error', reject);
+      });
+
+    const waitForEvent = async (
+      queue: Array<Record<string, unknown>>,
+      pred: (ev: Record<string, unknown>) => boolean,
+    ) => {
+      const deadline = Date.now() + 4000;
+      while (Date.now() < deadline) {
+        const idx = queue.findIndex(pred);
+        if (idx >= 0) return queue.splice(idx, 1)[0];
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      throw new Error('Timed out waiting for WebSocket event');
+    };
+
+    const peerA = await openWs('ws_peer_alpha_01');
+    const peerB = await openWs('ws_peer_beta_02');
+
+    await waitForEvent(peerA.queue, (e) => e.type === 'auth:ok');
+    await waitForEvent(peerB.queue, (e) => e.type === 'auth:ok');
+
+    // Peer A enters 1-on-1 match queue -> waiting
+    peerA.ws.send(
+      JSON.stringify({
+        type: 'match:join',
+        participantId: 'ws_peer_alpha_01',
+        nickname: 'ユーザーA',
+        role: 'seme',
+        desiredRole: 'uke',
+        tags: ['甘々'],
+      }),
+    );
+    const waitingEv = await waitForEvent(peerA.queue, (e) => e.type === 'match:status');
+    assert.equal(waitingEv.status, 'waiting');
+
+    // Peer B enters compatible match queue -> BOTH receive match:found with same private room
+    peerB.ws.send(
+      JSON.stringify({
+        type: 'match:join',
+        participantId: 'ws_peer_beta_02',
+        nickname: 'ユーザーB',
+        role: 'uke',
+        desiredRole: 'seme',
+        tags: ['甘々'],
+      }),
+    );
+    const matchA = await waitForEvent(peerA.queue, (e) => e.type === 'match:found');
+    const matchB = await waitForEvent(peerB.queue, (e) => e.type === 'match:found');
+    assert.equal(matchA.roomId, matchB.roomId);
+    const matchedRoomId = String(matchA.roomId);
+
+    // Sync both sockets into the room
+    peerA.ws.send(
+      JSON.stringify({ type: 'room:sync', roomId: matchedRoomId, participantId: 'ws_peer_alpha_01' }),
+    );
+    peerB.ws.send(
+      JSON.stringify({ type: 'room:sync', roomId: matchedRoomId, participantId: 'ws_peer_beta_02' }),
+    );
+    await waitForEvent(peerA.queue, (e) => e.type === 'room:state');
+    await waitForEvent(peerB.queue, (e) => e.type === 'room:state');
+
+    // 3rd unauthorized user cannot join private matched room
+    const outsiderRes = await fetch(`${baseUrl}/api/bunse/rooms/${matchedRoomId}/join`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${nodeToken}`,
+      },
+      body: JSON.stringify({
+        participantId: 'ws_outsider_99',
+        nickname: '部外者',
+        role: 'unspecified',
+      }),
+    });
+    assert.equal(outsiderRes.status, 400);
+
+    // Typing broadcast reaches Peer B
+    peerA.ws.send(
+      JSON.stringify({
+        type: 'room:typing',
+        roomId: matchedRoomId,
+        participantId: 'ws_peer_alpha_01',
+        nickname: 'ユーザーA',
+        isTyping: true,
+      }),
+    );
+    const typingEv = await waitForEvent(peerB.queue, (e) => e.type === 'room:typing');
+    assert.equal(typingEv.isTyping, true);
+
+    // Real-time message reaches Peer B & idempotent resend returns ack without duplicating
+    peerA.ws.send(
+      JSON.stringify({
+        type: 'room:message',
+        roomId: matchedRoomId,
+        participantId: 'ws_peer_alpha_01',
+        kind: 'talk',
+        body: 'こんばんは、よろしくね',
+        clientMsgId: 'ws_cmsg_001',
+      }),
+    );
+    const msgEvB = await waitForEvent(
+      peerB.queue,
+      (e) =>
+        e.type === 'room:message' &&
+        (e.message as { body?: string })?.body === 'こんばんは、よろしくね',
+    );
+    assert.equal((msgEvB.message as { senderName?: string }).senderName, 'ユーザーA');
+
+    peerA.ws.send(
+      JSON.stringify({
+        type: 'room:message',
+        roomId: matchedRoomId,
+        participantId: 'ws_peer_alpha_01',
+        kind: 'talk',
+        body: 'こんばんは、よろしくね',
+        clientMsgId: 'ws_cmsg_001',
+      }),
+    );
+    const ackEv = await waitForEvent(peerA.queue, (e) => e.type === 'room:ack');
+    assert.equal(ackEv.clientMsgId, 'ws_cmsg_001');
+
+    const closeWs = (ws: WebSocket) =>
+      new Promise<void>((resolve) => {
+        if (ws.readyState === WebSocket.CLOSED) {
+          resolve();
+          return;
+        }
+        ws.once('close', () => resolve());
+        ws.close();
+      });
+
+    await Promise.all([closeWs(peerA.ws), closeWs(peerB.ws)]);
+    await new Promise((r) => setTimeout(r, 50));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(tmpBunseDir, { recursive: true, force: true });
+    if (prevDataDir === undefined) delete process.env.BUNSE_DATA_DIR;
+    else process.env.BUNSE_DATA_DIR = prevDataDir;
+    if (prevAppPwHash === undefined) delete process.env.APP_PASSWORD_HASH;
+    else process.env.APP_PASSWORD_HASH = prevAppPwHash;
+  }
+});
+
+test('22. New sites integration (ASMR Base64 audio, Eporner, xHamster, Rule34Video, Twidouga, RedGIFs, Booru, nhentai, E-Hentai, LongNovel)', () => {
+  const pw = 'new-sites-gas-test-pw';
+  const sim = new GasSimulatorEnvironment({
+    initialScriptProperties: {
+      APP_PASSWORD_HASH: makeTestPasswordHash(pw),
+    },
+    upstreamHandler: createComprehensiveMockUpstream({
+      njavCalls: 0,
+      hkenSolved: false,
+      cfSolved: false,
+      failNukibooks: false,
+      pashalismEmpty: false,
+      bigListCount: 0,
+    }),
+  });
+  const token = loginInSim(sim, pw);
+  const hdrs = authHeader(token);
+
+  // 1. ASMR.one works + detail + Range Base64 audio chunk
+  const asmrList = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/asmr/list?q=%E8%80%B3%E3%81%8B%E3%81%8D&page=1',
+    headers: hdrs,
+  });
+  assert.equal(asmrList.status, 200);
+  assert.equal(asmrList.json.ok, true);
+  assert.equal(asmrList.json.works[0].sourceId, 'RJ100501');
+  assert.ok(String(asmrList.json.works[0].thumbnail).startsWith('data:image/png;base64,'));
+
+  const asmrDetail = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/asmr/detail?id=100501',
+    headers: hdrs,
+  });
+  assert.equal(asmrDetail.status, 200);
+  assert.equal(asmrDetail.json.ok, true);
+  assert.equal(asmrDetail.json.detail.tracks[0].children[0].title, 'track01.mp3');
+
+  const asmrAudio1 = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: `/api/sites/asmr/audio-base64?url=${encodeURIComponent('https://api.asmr-200.com/api/media/stream/100501/0')}&start=0&chunkSize=${256 * 1024}`,
+    headers: hdrs,
+  });
+  assert.equal(asmrAudio1.status, 200);
+  assert.equal(asmrAudio1.json.ok, true);
+  assert.equal(asmrAudio1.json.totalBytes, 300 * 1024);
+  assert.equal(asmrAudio1.json.start, 0);
+  assert.equal(asmrAudio1.json.end, 256 * 1024 - 1);
+  assert.equal(asmrAudio1.json.hasMore, true);
+  const chunk1Buf = Buffer.from(asmrAudio1.json.base64, 'base64');
+  assert.equal(chunk1Buf.length, 256 * 1024);
+  assert.equal(chunk1Buf.subarray(0, 19).toString('utf8'), 'ID3_ASMR_AUDIO_300K');
+
+  const asmrAudio2 = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: `/api/sites/asmr/audio-base64?url=${encodeURIComponent('https://api.asmr-200.com/api/media/stream/100501/0')}&start=${asmrAudio1.json.end + 1}&chunkSize=${256 * 1024}`,
+    headers: hdrs,
+  });
+  assert.equal(asmrAudio2.status, 200);
+  assert.equal(asmrAudio2.json.ok, true);
+  assert.equal(asmrAudio2.json.start, 256 * 1024);
+  assert.equal(asmrAudio2.json.end, 300 * 1024 - 1);
+  assert.equal(asmrAudio2.json.hasMore, false);
+  const chunk2Buf = Buffer.from(asmrAudio2.json.base64, 'base64');
+  assert.equal(chunk1Buf.length + chunk2Buf.length, 300 * 1024);
+
+  // 2. Eporner list + video detail XHR extraction
+  const epList = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/eporner/list?page=1',
+    headers: hdrs,
+  });
+  assert.equal(epList.status, 200);
+  assert.equal(epList.json.videos[0].slug, 'ep123abc');
+
+  const epVideo = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: `/api/video?site=eporner&url=${encodeURIComponent('https://www.eporner.com/video-ep123abc/test-video/')}`,
+    headers: hdrs,
+  });
+  assert.equal(epVideo.status, 200);
+  assert.equal(epVideo.json.video.streams[0].quality, '1080p');
+
+  // 3. xHamster list + video detail extraction
+  const xhList = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/xhamster/list?page=1',
+    headers: hdrs,
+  });
+  assert.equal(xhList.status, 200);
+  assert.equal(xhList.json.videos[0].title, 'xHamster テスト動画');
+
+  const xhVideo = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: `/api/video?site=xhamster&url=${encodeURIComponent('https://jp.xhamster.com/videos/test-xh-555')}`,
+    headers: hdrs,
+  });
+  assert.equal(xhVideo.status, 200);
+  assert.equal(xhVideo.json.video.streams[0].type, 'hls');
+
+  // 4. Rule34Video list + video detail extraction
+  const r34List = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/rule34video/list?page=1',
+    headers: hdrs,
+  });
+  assert.equal(r34List.status, 200);
+  assert.equal(r34List.json.videos[0].code, 'R34-88801');
+
+  const r34Video = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: `/api/video?site=rule34video&url=${encodeURIComponent('https://rule34video.com/video/88801/test-3d/')}`,
+    headers: hdrs,
+  });
+  assert.equal(r34Video.status, 200);
+  assert.equal(r34Video.json.video.streams[0].quality, '720p');
+
+  // 5. Twidouga list + video resolution
+  const twdList = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/twidouga/list?period=daily',
+    headers: hdrs,
+  });
+  assert.equal(twdList.status, 200);
+  assert.equal(twdList.json.videos.length, 1);
+
+  const twdVideo = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: `/api/video?site=twidouga&slug=${encodeURIComponent(twdList.json.videos[0].slug)}`,
+    headers: hdrs,
+  });
+  assert.equal(twdVideo.status, 200);
+  assert.ok(twdVideo.json.video.streams[0].url.includes('video.twimg.com'));
+
+  // 6. RedGIFs list
+  const rgList = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/redgifs/list?order=trending&page=1',
+    headers: hdrs,
+  });
+  assert.equal(rgList.status, 200);
+  assert.equal(rgList.json.items[0].id, 'rgtest001');
+  assert.equal(rgList.json.items[0].hasAudio, true);
+
+  // 7. Booru (Xbooru & Yande.re) + full image Base64 proxy
+  const booruList = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/booru/list?source=xbooru&tags=maid&page=1',
+    headers: hdrs,
+  });
+  assert.equal(booruList.status, 200);
+  assert.equal(booruList.json.posts[0].isAnimated, true);
+
+  const booruImg = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: `/api/sites/booru/image?source=xbooru&url=${encodeURIComponent('https://img.xbooru.com/full7001.gif')}`,
+    headers: hdrs,
+  });
+  assert.equal(booruImg.status, 200);
+  assert.ok(String(booruImg.json.base64).startsWith('data:image/png;base64,'));
+
+  // 8. nhentai list + detail
+  const nhList = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/nhentai/list?page=1',
+    headers: hdrs,
+  });
+  assert.equal(nhList.status, 200);
+  assert.equal(nhList.json.items[0].id, '450001');
+
+  const nhDetail = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/nhentai/detail?id=450001',
+    headers: hdrs,
+  });
+  assert.equal(nhDetail.status, 200);
+  assert.equal(nhDetail.json.manga.pageUrls.length, 2);
+
+  // 9. E-Hentai list + detail + /s/ reader page Base64 resolution in /api/manga/pages
+  const ehList = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/ehentai/list?page=1',
+    headers: hdrs,
+  });
+  assert.equal(ehList.status, 200);
+  assert.equal(ehList.json.items[0].id, '300001');
+
+  const ehDetail = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: `/api/sites/ehentai/detail?url=${encodeURIComponent('https://e-hentai.org/g/300001/abcdef1234/')}`,
+    headers: hdrs,
+  });
+  assert.equal(ehDetail.status, 200);
+  assert.equal(ehDetail.json.manga.pageUrls[0], 'https://e-hentai.org/s/1111111111/300001-1');
+
+  const ehPages = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'POST',
+    path: '/api/manga/pages',
+    headers: { 'Content-Type': 'application/json', ...hdrs },
+    body: JSON.stringify({
+      urls: ['https://e-hentai.org/s/1111111111/300001-1'],
+      referer: 'https://e-hentai.org/',
+    }),
+  });
+  assert.equal(ehPages.status, 200);
+  assert.ok(String(ehPages.json.images[0].base64).startsWith('data:image/png;base64,'));
+
+  // 10. LongNovel (Pixiv + Kakuyomu)
+  const lnPixivList = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/longnovel/list?source=pixiv&page=1',
+    headers: hdrs,
+  });
+  assert.equal(lnPixivList.status, 200);
+  assert.equal(lnPixivList.json.items[0].seriesId, '8001');
+
+  const lnPixivDetail = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/longnovel/detail?source=pixiv&id=9001',
+    headers: hdrs,
+  });
+  assert.equal(lnPixivDetail.status, 200);
+  assert.equal(lnPixivDetail.json.novel.chapters.length, 2);
+
+  const lnKakuyomuList = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/longnovel/list?source=kakuyomu&page=1',
+    headers: hdrs,
+  });
+  assert.equal(lnKakuyomuList.status, 200);
+  assert.equal(lnKakuyomuList.json.items[0].id, '168001');
 });
 
 async function main() {

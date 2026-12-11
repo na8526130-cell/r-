@@ -4,7 +4,8 @@ import type { Request, Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createApiApp } from './src/server/app.ts';
+import { createApiApp, verifyAuthToken } from './src/server/app.ts';
+import { attachBunseWebSocketServer } from './src/server/bunse_ws.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number.parseInt(process.env.PORT || '3000', 10) || 3000;
@@ -47,9 +48,10 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`StreamLens server listening on http://0.0.0.0:${PORT}`);
   });
+  attachBunseWebSocketServer(httpServer, verifyAuthToken);
 }
 
 if (!process.env.VERCEL) {

@@ -13,12 +13,38 @@ import {
   attachBase64Thumbnails,
   bridgeFetchBinary,
   DEFAULT_USER_AGENT,
+  fetchAudioBase64Chunk,
+  fetchDecompressedBinary,
   fetchHkenPage,
   fetchImageAsBase64,
   fetchImagesAsBase64Batch,
   fetchTargetPage,
   getCfSessionForHost,
 } from './fetcher.ts';
+import {
+  parseRule34VideoDetailFromHtml,
+  parseXhamsterDetailFromHtml,
+} from './extra_sites_resolver.ts';
+import {
+  buildTwidougaVideoDetail,
+  fetchAsmrDetail,
+  fetchAsmrList,
+  fetchBooruList,
+  fetchEhentaiDetail,
+  fetchEhentaiList,
+  fetchEpornerDetail,
+  fetchEpornerList,
+  fetchLongNovelDetail,
+  fetchLongNovelList,
+  fetchNhentaiDetail,
+  fetchNhentaiList,
+  fetchRedgifsList,
+  fetchRule34VideoList,
+  fetchTwidougaList,
+  fetchXhamsterList,
+  resolveEhentaiReaderPageToImageUrl,
+  type ExtraSiteDeps,
+} from './extra_sites_service.ts';
 import type { FetchPageOptions } from './fetcher.ts';
 import { MemoryLruCache } from './cache.ts';
 import type { ExtractedStream, ExtractedVideoDetail } from '../types.ts';
@@ -112,6 +138,23 @@ import {
   POKAKITO_ORIGIN,
 } from './pokakito_resolver.ts';
 import {
+  createBunseRoomInStore,
+  getBunseMatchStatusFromStore,
+  getBunseRoomDetailFromStore,
+  joinBunseMatchQueueInStore,
+  joinBunseRoomInStore,
+  leaveBunseMatchQueueInStore,
+  leaveBunseRoomInStore,
+  listBunseRoomsFromStore,
+  postBunseMessageInStore,
+} from './bunse_store.ts';
+import {
+  broadcastCurrentLobbyState,
+  notifyBunseMatchFound,
+  notifyBunseRoomMessage,
+  notifyBunseRoomUpdate,
+} from './bunse_ws.ts';
+import {
   ensureMp4HlsPlaylist,
   resolveMp4HlsSegmentPath,
 } from './mp4_hls_converter.ts';
@@ -189,7 +232,7 @@ function issueAuthToken(): string {
   return `${payload}.${sig}`;
 }
 
-function verifyAuthToken(token: string): boolean {
+export function verifyAuthToken(token: string): boolean {
   const dot = token.indexOf('.');
   if (dot <= 0) return false;
   const payload = token.slice(0, dot);
@@ -315,6 +358,21 @@ function applyStreamHostHeaders(
     } else if (targetHost.includes('po-kaki-to.com')) {
       headers.Referer = 'https://www.po-kaki-to.com/';
       headers.Origin = 'https://www.po-kaki-to.com';
+    } else if (targetHost.includes('eporner.com')) {
+      headers.Referer = 'https://www.eporner.com/';
+      headers.Origin = 'https://www.eporner.com';
+    } else if (targetHost.includes('xhamster') || targetHost.includes('xhcdn')) {
+      headers.Referer = 'https://jp.xhamster.com/';
+      headers.Origin = 'https://jp.xhamster.com';
+    } else if (targetHost.includes('rule34video.com')) {
+      headers.Referer = 'https://rule34video.com/';
+      headers.Origin = 'https://rule34video.com';
+    } else if (targetHost.includes('twidouga.net')) {
+      headers.Referer = 'https://www.twidouga.net/';
+      headers.Origin = 'https://www.twidouga.net';
+    } else if (targetHost.includes('redgifs.com')) {
+      headers.Referer = 'https://www.redgifs.com/';
+      headers.Origin = 'https://www.redgifs.com';
     }
   } catch {
     // ignore malformed URL
@@ -3198,6 +3256,511 @@ export function createApiApp(): express.Express {
     }
   });
 
+  const nodeExtraDeps: ExtraSiteDeps = {
+    defaultUserAgent: DEFAULT_USER_AGENT,
+    fetchBinary: bridgeFetchBinary,
+    fetchTargetPage,
+    attachBase64Thumbnails,
+    fetchImageAsBase64,
+    fetchImagesAsBase64Batch,
+  };
+
+  // 15. ASMR.one (音声・ASMR)
+  app.get('/api/sites/asmr/list', async (req: Request, res: Response) => {
+    try {
+      const q = String(req.query.q ?? '').trim();
+      const order = String(req.query.order ?? 'dl_count').trim();
+      const sort = String(req.query.sort ?? 'desc').trim();
+      const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+      const ua = req.header('x-custom-ua') || DEFAULT_USER_AGENT;
+
+      await respondWithSiteCache(
+        req,
+        res,
+        {
+          cacheKey: `asmr:list:q=${q}:o=${order}:s=${sort}:p=${page}`,
+          ttlMs: 10 * 60 * 1000,
+          staleGraceMs: 60 * 60 * 1000,
+          defaultError: 'ASMR.one の取得に失敗しました',
+        },
+        async () => {
+          const data = await fetchAsmrList(nodeExtraDeps, { q, order, sort, page, ua });
+          return {
+            ok: data.ok,
+            skipCache: !data.ok || (data.works.length === 0 && !q),
+            payload: data,
+          };
+        },
+      );
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'ASMR.one の取得に失敗しました',
+      });
+    }
+  });
+
+  app.get('/api/sites/asmr/detail', async (req: Request, res: Response) => {
+    try {
+      const workId = Number.parseInt(String(req.query.id ?? ''), 10);
+      if (!Number.isFinite(workId) || workId <= 0) {
+        res.status(400).json({ ok: false, error: '有効な作品 ID を指定してください' });
+        return;
+      }
+      const ua = req.header('x-custom-ua') || DEFAULT_USER_AGENT;
+      await respondWithSiteCache(
+        req,
+        res,
+        {
+          cacheKey: `asmr:detail:${workId}`,
+          ttlMs: 20 * 60 * 1000,
+          staleGraceMs: 2 * 60 * 60 * 1000,
+          defaultError: 'ASMR 作品詳細の取得に失敗しました',
+        },
+        async () => {
+          const data = await fetchAsmrDetail(nodeExtraDeps, workId, ua);
+          return {
+            ok: data.ok,
+            skipCache: !data.ok,
+            payload: data,
+          };
+        },
+      );
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'ASMR 作品詳細の取得に失敗しました',
+      });
+    }
+  });
+
+  app.get('/api/sites/asmr/audio-base64', async (req: Request, res: Response) => {
+    try {
+      const rawUrl = String(req.query.url ?? '').trim();
+      const start = Math.max(0, Number.parseInt(String(req.query.start ?? '0'), 10) || 0);
+      const chunkSizeRaw = Number.parseInt(String(req.query.chunkSize ?? '0'), 10);
+      const chunkSize =
+        Number.isFinite(chunkSizeRaw) && chunkSizeRaw > 0 ? chunkSizeRaw : 1536 * 1024;
+      if (!rawUrl) {
+        res.status(400).json({ ok: false, error: '音声 URL を指定してください' });
+        return;
+      }
+      const validated = await validateExternalUrl(rawUrl, { requireHttps: true });
+      const ua = req.header('x-custom-ua') || DEFAULT_USER_AGENT;
+      const chunk = await fetchAudioBase64Chunk(validated.toString(), {
+        start,
+        chunkSize,
+        referer: 'https://asmr.one/',
+        userAgent: ua,
+      });
+      res.status(chunk.ok ? 200 : 502).json(chunk);
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : '音声のBase64変換に失敗しました',
+      });
+    }
+  });
+
+  // 16. Eporner
+  app.get('/api/sites/eporner/list', async (req: Request, res: Response) => {
+    try {
+      const q = String(req.query.q ?? '').trim();
+      const order = String(req.query.order ?? 'top-weekly').trim();
+      const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+      const ua = req.header('x-custom-ua') || DEFAULT_USER_AGENT;
+
+      await respondWithSiteCache(
+        req,
+        res,
+        {
+          cacheKey: `eporner:list:q=${q}:o=${order}:p=${page}`,
+          ttlMs: 10 * 60 * 1000,
+          staleGraceMs: 60 * 60 * 1000,
+          defaultError: 'Eporner の取得に失敗しました',
+        },
+        async () => {
+          const data = await fetchEpornerList(nodeExtraDeps, { q, order, page, ua });
+          return { ok: data.ok, skipCache: !data.ok, payload: data };
+        },
+      );
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Eporner の取得に失敗しました',
+      });
+    }
+  });
+
+  // 17. xHamster
+  app.get('/api/sites/xhamster/list', async (req: Request, res: Response) => {
+    try {
+      const q = String(req.query.q ?? '').trim();
+      const cat = String(req.query.cat ?? 'newest').trim();
+      const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+      const opts = readFetcherOptions(req);
+
+      await respondWithSiteCache(
+        req,
+        res,
+        {
+          cacheKey: `xhamster:list:c=${cat}:q=${q}:p=${page}`,
+          ttlMs: 10 * 60 * 1000,
+          staleGraceMs: 60 * 60 * 1000,
+          defaultError: 'xHamster の取得に失敗しました',
+        },
+        async () => {
+          const data = await fetchXhamsterList(nodeExtraDeps, { q, cat, page, ...opts });
+          return { ok: data.ok, skipCache: !data.ok, payload: data };
+        },
+      );
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'xHamster の取得に失敗しました',
+      });
+    }
+  });
+
+  // 18. Rule34Video (アダルトアニメ・3Dアニメ)
+  app.get('/api/sites/rule34video/list', async (req: Request, res: Response) => {
+    try {
+      const q = String(req.query.q ?? '').trim();
+      const sort = String(req.query.sort ?? 'latest').trim();
+      const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+      const opts = readFetcherOptions(req);
+
+      await respondWithSiteCache(
+        req,
+        res,
+        {
+          cacheKey: `r34v:list:s=${sort}:q=${q}:p=${page}`,
+          ttlMs: 10 * 60 * 1000,
+          staleGraceMs: 60 * 60 * 1000,
+          defaultError: 'Rule34Video の取得に失敗しました',
+        },
+        async () => {
+          const data = await fetchRule34VideoList(nodeExtraDeps, { q, sort, page, ...opts });
+          return { ok: data.ok, skipCache: !data.ok, payload: data };
+        },
+      );
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Rule34Video の取得に失敗しました',
+      });
+    }
+  });
+
+  // 19. Twidouga
+  app.get('/api/sites/twidouga/list', async (req: Request, res: Response) => {
+    try {
+      const period = String(req.query.period ?? 'daily').trim();
+      const opts = readFetcherOptions(req);
+
+      await respondWithSiteCache(
+        req,
+        res,
+        {
+          cacheKey: `twidouga:list:period=${period}`,
+          ttlMs: 5 * 60 * 1000,
+          staleGraceMs: 30 * 60 * 1000,
+          defaultError: 'Twidouga の取得に失敗しました',
+        },
+        async () => {
+          const data = await fetchTwidougaList(nodeExtraDeps, { period, ...opts });
+          return { ok: data.ok, skipCache: !data.ok, payload: data };
+        },
+      );
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Twidouga の取得に失敗しました',
+      });
+    }
+  });
+
+  // 20. RedGIFs
+  app.get('/api/sites/redgifs/list', async (req: Request, res: Response) => {
+    try {
+      const q = String(req.query.q ?? '').trim();
+      const order = String(req.query.order ?? 'trending').trim();
+      const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+      const ua = req.header('x-custom-ua') || DEFAULT_USER_AGENT;
+
+      await respondWithSiteCache(
+        req,
+        res,
+        {
+          cacheKey: `redgifs:list:o=${order}:q=${q}:p=${page}`,
+          ttlMs: 10 * 60 * 1000,
+          staleGraceMs: 60 * 60 * 1000,
+          defaultError: 'RedGIFs の取得に失敗しました',
+        },
+        async () => {
+          const data = await fetchRedgifsList(nodeExtraDeps, { q, order, page, ua });
+          return { ok: data.ok, skipCache: !data.ok, payload: data };
+        },
+      );
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'RedGIFs の取得に失敗しました',
+      });
+    }
+  });
+
+  // 21. Booru (Xbooru & Yande.re)
+  app.get('/api/sites/booru/list', async (req: Request, res: Response) => {
+    try {
+      const source = String(req.query.source ?? 'xbooru').trim().toLowerCase();
+      const tags = String(req.query.tags ?? '').trim();
+      const rating = String(req.query.rating ?? '').trim();
+      const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+      const ua = req.header('x-custom-ua') || DEFAULT_USER_AGENT;
+
+      await respondWithSiteCache(
+        req,
+        res,
+        {
+          cacheKey: `booru:list:src=${source}:r=${rating}:t=${tags}:p=${page}`,
+          ttlMs: 10 * 60 * 1000,
+          staleGraceMs: 60 * 60 * 1000,
+          defaultError: 'イラスト一覧の取得に失敗しました',
+        },
+        async () => {
+          const data = await fetchBooruList(nodeExtraDeps, { source, tags, rating, page, ua });
+          return { ok: data.ok, skipCache: !data.ok, payload: data };
+        },
+      );
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'イラスト一覧の取得に失敗しました',
+      });
+    }
+  });
+
+  app.get('/api/sites/booru/image', async (req: Request, res: Response) => {
+    try {
+      const rawUrl = String(req.query.url ?? '').trim();
+      const source = String(req.query.source ?? 'xbooru').trim().toLowerCase();
+      if (!rawUrl) {
+        res.status(400).json({ ok: false, error: '画像 URL を指定してください' });
+        return;
+      }
+      const validated = await validateExternalUrl(rawUrl, {
+        requireHttps: true,
+        allowedHosts: ['xbooru.com', 'img.xbooru.com', 'yande.re', 'files.yande.re', 'assets.yande.re'],
+      });
+      const referer =
+        source === 'yandere' || validated.hostname.includes('yande.re')
+          ? 'https://yande.re/'
+          : 'https://xbooru.com/';
+      const base64 = await fetchImageAsBase64(validated.toString(), referer, 12 * 1024 * 1024);
+      if (!base64) {
+        res.status(502).json({ ok: false, error: '画像のBase64取得に失敗しました' });
+        return;
+      }
+      res.json({ ok: true, base64 });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : '画像の取得に失敗しました',
+      });
+    }
+  });
+
+  // 22. nhentai
+  app.get('/api/sites/nhentai/list', async (req: Request, res: Response) => {
+    try {
+      const q = String(req.query.q ?? '').trim();
+      const sort = String(req.query.sort ?? 'date').trim();
+      const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+      const ua = req.header('x-custom-ua') || DEFAULT_USER_AGENT;
+
+      await respondWithSiteCache(
+        req,
+        res,
+        {
+          cacheKey: `nhentai:list:s=${sort}:q=${q}:p=${page}`,
+          ttlMs: 15 * 60 * 1000,
+          staleGraceMs: 2 * 60 * 60 * 1000,
+          defaultError: 'nhentai の取得に失敗しました',
+        },
+        async () => {
+          const data = await fetchNhentaiList(nodeExtraDeps, { q, sort, page, ua });
+          return { ok: data.ok, skipCache: !data.ok, payload: data };
+        },
+      );
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'nhentai の取得に失敗しました',
+      });
+    }
+  });
+
+  app.get('/api/sites/nhentai/detail', async (req: Request, res: Response) => {
+    try {
+      const idOrUrl = String(req.query.id ?? req.query.url ?? '').trim();
+      const cdnMode = isCdnModeRequest(req);
+      if (!idOrUrl) {
+        res.status(400).json({ ok: false, error: '作品 ID または URL を指定してください' });
+        return;
+      }
+      const ua = req.header('x-custom-ua') || DEFAULT_USER_AGENT;
+      await respondWithSiteCache(
+        req,
+        res,
+        {
+          cacheKey: `nhentai:detail:${idOrUrl}${cdnMode ? ':cdn=1' : ''}`,
+          ttlMs: 30 * 60 * 1000,
+          staleGraceMs: 4 * 60 * 60 * 1000,
+          defaultError: 'nhentai 作品の取得に失敗しました',
+        },
+        async () => {
+          const data = await fetchNhentaiDetail(nodeExtraDeps, idOrUrl, { cdnMode, ua });
+          return { ok: data.ok, skipCache: !data.ok, payload: data };
+        },
+      );
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'nhentai 作品の取得に失敗しました',
+      });
+    }
+  });
+
+  // 23. E-Hentai
+  app.get('/api/sites/ehentai/list', async (req: Request, res: Response) => {
+    try {
+      const q = String(req.query.q ?? '').trim();
+      const cat = String(req.query.cat ?? '').trim();
+      const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+      const opts = readFetcherOptions(req);
+
+      await respondWithSiteCache(
+        req,
+        res,
+        {
+          cacheKey: `ehentai:list:c=${cat}:q=${q}:p=${page}`,
+          ttlMs: 15 * 60 * 1000,
+          staleGraceMs: 2 * 60 * 60 * 1000,
+          defaultError: 'E-Hentai の取得に失敗しました',
+        },
+        async () => {
+          const data = await fetchEhentaiList(nodeExtraDeps, { q, cat, page, ...opts });
+          return { ok: data.ok, skipCache: !data.ok, payload: data };
+        },
+      );
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'E-Hentai の取得に失敗しました',
+      });
+    }
+  });
+
+  app.get('/api/sites/ehentai/detail', async (req: Request, res: Response) => {
+    try {
+      const rawUrl = String(req.query.url ?? '').trim();
+      if (!rawUrl) {
+        res.status(400).json({ ok: false, error: 'ギャラリー URL を指定してください' });
+        return;
+      }
+      const validated = await validateExternalUrl(rawUrl, {
+        allowedHosts: ['e-hentai.org'],
+        requireHttps: true,
+      });
+      const opts = readFetcherOptions(req);
+      await respondWithSiteCache(
+        req,
+        res,
+        {
+          cacheKey: `ehentai:detail:${validated.toString()}`,
+          ttlMs: 30 * 60 * 1000,
+          staleGraceMs: 4 * 60 * 60 * 1000,
+          defaultError: 'E-Hentai ギャラリーの取得に失敗しました',
+        },
+        async () => {
+          const data = await fetchEhentaiDetail(nodeExtraDeps, validated.toString(), opts);
+          return { ok: data.ok, skipCache: !data.ok, payload: data };
+        },
+      );
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'E-Hentai ギャラリーの取得に失敗しました',
+      });
+    }
+  });
+
+  // 24. 長編R18小説 (Pixiv小説 & カクヨム)
+  app.get('/api/sites/longnovel/list', async (req: Request, res: Response) => {
+    try {
+      const source = String(req.query.source ?? 'pixiv').trim().toLowerCase();
+      const q = String(req.query.q ?? '').trim();
+      const mode = String(req.query.mode ?? 'r18').trim();
+      const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+      const ua = req.header('x-custom-ua') || DEFAULT_USER_AGENT;
+
+      await respondWithSiteCache(
+        req,
+        res,
+        {
+          cacheKey: `longnovel:list:src=${source}:m=${mode}:q=${q}:p=${page}`,
+          ttlMs: 15 * 60 * 1000,
+          staleGraceMs: 2 * 60 * 60 * 1000,
+          defaultError: '長編小説一覧の取得に失敗しました',
+        },
+        async () => {
+          const data = await fetchLongNovelList(nodeExtraDeps, { source, q, mode, page, ua });
+          return { ok: data.ok, skipCache: !data.ok, payload: data };
+        },
+      );
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : '長編小説一覧の取得に失敗しました',
+      });
+    }
+  });
+
+  app.get('/api/sites/longnovel/detail', async (req: Request, res: Response) => {
+    try {
+      const source = String(req.query.source ?? 'pixiv').trim().toLowerCase();
+      const id = String(req.query.id ?? '').trim();
+      const chapterId = String(req.query.chapterId ?? '').trim() || undefined;
+      const ua = req.header('x-custom-ua') || DEFAULT_USER_AGENT;
+
+      if (!id) {
+        res.status(400).json({ ok: false, error: '作品 ID を指定してください' });
+        return;
+      }
+
+      await respondWithSiteCache(
+        req,
+        res,
+        {
+          cacheKey: `longnovel:detail:src=${source}:id=${id}:ch=${chapterId ?? ''}`,
+          ttlMs: 30 * 60 * 1000,
+          staleGraceMs: 4 * 60 * 60 * 1000,
+          defaultError: '長編小説本文の取得に失敗しました',
+        },
+        async () => {
+          const data = await fetchLongNovelDetail(nodeExtraDeps, { source, id, chapterId, ua });
+          return { ok: data.ok, skipCache: !data.ok, payload: data };
+        },
+      );
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : '長編小説本文の取得に失敗しました',
+      });
+    }
+  });
+
   // Batch Base64 converter for remaining manga pages
   app.post('/api/manga/pages', async (req: Request, res: Response) => {
     try {
@@ -3224,6 +3787,25 @@ export function createApiApp(): express.Express {
             : rawPageUrl;
         const validated = await validateExternalUrl(normalizedPageUrl, { requireHttps: true });
         safeUrls.push(validated.toString());
+      }
+
+      if (referer.includes('e-hentai.org') || safeUrls.some((u) => u.includes('e-hentai.org/s/'))) {
+        const ua = req.header('x-custom-ua') || DEFAULT_USER_AGENT;
+        const resolved = await Promise.all(
+          safeUrls.map(async (sUrl) => {
+            if (sUrl.includes('e-hentai.org/s/')) {
+              const imgUrl = await resolveEhentaiReaderPageToImageUrl(nodeExtraDeps, sUrl, ua);
+              const base64 = imgUrl
+                ? await fetchImageAsBase64(imgUrl, sUrl, 8 * 1024 * 1024)
+                : '';
+              return { url: sUrl, base64 };
+            }
+            const base64 = await fetchImageAsBase64(sUrl, referer, 8 * 1024 * 1024);
+            return { url: sUrl, base64 };
+          }),
+        );
+        res.json({ ok: true, images: resolved.filter((item) => Boolean(item.base64)) });
+        return;
       }
 
       const workerBase = resolveNukibooksWorkerBase();
@@ -3280,6 +3862,29 @@ export function createApiApp(): express.Express {
             return;
           }
           targetUrl = `https://stripchat.com/${encodeURIComponent(rawSlug)}`;
+        } else if (site === 'twidouga') {
+          targetUrl = 'https://www.twidouga.net/';
+        } else if (site === 'eporner') {
+          const slug = sanitizeSlug(rawSlug);
+          targetUrl = `https://www.eporner.com/embed/${encodeURIComponent(slug)}/`;
+        } else if (site === 'xhamster') {
+          targetUrl = rawSlug.startsWith('https://')
+            ? (
+                await validateExternalUrl(rawSlug, {
+                  allowedHosts: ['jp.xhamster.com', 'xhamster.com', 'www.xhamster.com'],
+                  requireHttps: true,
+                })
+              ).toString()
+            : `https://jp.xhamster.com/videos/${encodeURIComponent(sanitizeSlug(rawSlug))}`;
+        } else if (site === 'rule34video') {
+          targetUrl = rawSlug.startsWith('https://')
+            ? (
+                await validateExternalUrl(rawSlug, {
+                  allowedHosts: ['rule34video.com', 'www.rule34video.com'],
+                  requireHttps: true,
+                })
+              ).toString()
+            : `https://rule34video.com/video/${encodeURIComponent(sanitizeSlug(rawSlug))}/`;
         } else {
           const slug = sanitizeSlug(rawSlug);
           if (site === 'missav') {
@@ -3317,7 +3922,7 @@ export function createApiApp(): express.Express {
         req,
         res,
         {
-          cacheKey: `video:site=${site}:url=${targetUrl}${credSuffix}${cdnMode ? ':cdn=1' : ''}`,
+          cacheKey: `video:site=${site}:url=${targetUrl}:${rawSlug.slice(0, 64)}${credSuffix}${cdnMode ? ':cdn=1' : ''}`,
           ttlMs: 3 * 60 * 1000,
           staleGraceMs: 15 * 60 * 1000,
           defaultError: '動画ページの解析に失敗しました',
@@ -3333,6 +3938,55 @@ export function createApiApp(): express.Express {
             if (detail.poster) {
               const posterB64 = await fetchImageAsBase64(detail.poster, 'https://stripchat.com/');
               if (posterB64) detail.poster = posterB64;
+            }
+            return {
+              ok: true,
+              skipCache: detail.streams.length === 0,
+              payload: {
+                ok: true,
+                viaFlareSolverr: false,
+                video: detail,
+              },
+            };
+          }
+
+          const isEpornerTarget = site === 'eporner' || targetUrl.includes('eporner.com');
+          if (isEpornerTarget) {
+            const eRes = await fetchEpornerDetail(nodeExtraDeps, targetUrl || rawSlug, opts);
+            if (!eRes.ok || !eRes.video) {
+              return {
+                ok: false,
+                status: 200,
+                payload: {
+                  ok: false,
+                  error: eRes.error || 'Eporner 動画の取得に失敗しました',
+                  targetUrl,
+                },
+              };
+            }
+            return {
+              ok: true,
+              skipCache: eRes.video.streams.length === 0,
+              payload: {
+                ok: true,
+                viaFlareSolverr: false,
+                video: eRes.video,
+              },
+            };
+          }
+
+          const isTwidougaTarget =
+            site === 'twidouga' ||
+            targetUrl.includes('twidouga.net') ||
+            (targetUrl.includes('video.twimg.com') && site !== 'twrank');
+          if (isTwidougaTarget) {
+            const rawInput =
+              rawSlug && (rawSlug.startsWith('{') || rawSlug.startsWith('%7B'))
+                ? rawSlug
+                : targetUrl || rawSlug;
+            const detail = await buildTwidougaVideoDetail(nodeExtraDeps, rawInput);
+            if (detail.streams[0]?.url) {
+              await validateExternalUrl(detail.streams[0].url, { requireHttps: true });
             }
             return {
               ok: true,
@@ -3522,6 +4176,12 @@ export function createApiApp(): express.Express {
               streams: parsedPk.detail.streams,
             };
             imgReferer = `${POKAKITO_ORIGIN}/`;
+          } else if (finalHost.includes('xhamster.com')) {
+            detail = parseXhamsterDetailFromHtml(result.html, result.finalUrl);
+            imgReferer = 'https://jp.xhamster.com/';
+          } else if (finalHost.includes('rule34video.com')) {
+            detail = parseRule34VideoDetailFromHtml(result.html, result.finalUrl);
+            imgReferer = 'https://rule34video.com/';
           } else {
             detail = extractStreamsFromHtml(result.html, result.finalUrl);
             if (finalHost.includes('missav')) imgReferer = 'https://missav.ws/';
@@ -4141,18 +4801,20 @@ export function createApiApp(): express.Express {
 
       const entry = await imageBinaryCache.coalesce<ProxyFetchResult>(normalizedUrl, async () => {
         const cfSession = getCfSessionForHost(h);
-        const reqHeaders: Record<string, string> = {
-          'User-Agent': cfSession?.userAgent || DEFAULT_USER_AGENT,
-          Referer: referer,
-          Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+        const activeCookie = cfSession?.cookie || '';
+        const buildProxyHeaders = (ck: string): Record<string, string> => {
+          const hdrs: Record<string, string> = {
+            'User-Agent': cfSession?.userAgent || DEFAULT_USER_AGENT,
+            Referer: referer,
+            Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+          };
+          if (ck) hdrs.Cookie = ck;
+          return hdrs;
         };
-        if (cfSession?.cookie) {
-          reqHeaders.Cookie = cfSession.cookie;
-        }
 
         const upstream = await bridgeFetchBinary(
           normalizedUrl,
-          reqHeaders,
+          buildProxyHeaders(activeCookie),
           { timeoutSec: 12, maxBytes: 8 * 1024 * 1024 },
         );
 
@@ -4427,6 +5089,188 @@ export function createApiApp(): express.Express {
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : 'ファイルの配信に失敗しました',
+      });
+    }
+  });
+
+  // =========================================================================
+  // 匿名文セ (Anonymous Roleplay Rooms & 1-on-1 Real-Time Matching)
+  // =========================================================================
+  app.get('/api/bunse/rooms', async (req: Request, res: Response) => {
+    try {
+      const category = typeof req.query.category === 'string' ? req.query.category : '';
+      const q = typeof req.query.q === 'string' ? req.query.q : '';
+      const data = await listBunseRoomsFromStore({ category, q });
+      res.json({ ok: true, ...data });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'ルーム一覧の取得に失敗しました',
+      });
+    }
+  });
+
+  app.post('/api/bunse/rooms', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const result = await createBunseRoomInStore({
+        participantId: body.participantId,
+        nickname: body.nickname,
+        role: body.role,
+        title: body.title,
+        category: body.category,
+        intro: body.intro,
+        maxParticipants: body.maxParticipants,
+        passcode: body.passcode,
+      });
+      void broadcastCurrentLobbyState();
+      res.status(201).json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'ルームの作成に失敗しました',
+      });
+    }
+  });
+
+  app.get('/api/bunse/rooms/:id', async (req: Request, res: Response) => {
+    try {
+      const participantId = typeof req.query.participantId === 'string' ? req.query.participantId : '';
+      const detail = await getBunseRoomDetailFromStore({
+        roomId: req.params.id,
+        participantId,
+      });
+      res.json({ ok: true, ...detail });
+    } catch (err) {
+      res.status(404).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'ルームが見つかりません',
+      });
+    }
+  });
+
+  app.post('/api/bunse/rooms/:id/join', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const result = await joinBunseRoomInStore({
+        roomId: req.params.id,
+        participantId: body.participantId,
+        nickname: body.nickname,
+        role: body.role,
+        passcode: body.passcode,
+      });
+      if (result.newlyJoined) {
+        notifyBunseRoomUpdate(result.room.id, result.room, false, result.systemMessage);
+        void broadcastCurrentLobbyState();
+      }
+      res.json({ ok: true, room: result.room, messages: result.messages, joined: result.joined });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : '入室に失敗しました',
+      });
+    }
+  });
+
+  app.post('/api/bunse/rooms/:id/leave', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const result = await leaveBunseRoomInStore({
+        roomId: req.params.id,
+        participantId: body.participantId,
+      });
+      notifyBunseRoomUpdate(req.params.id, result.room, result.deleted, result.systemMessage);
+      void broadcastCurrentLobbyState();
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : '退室処理に失敗しました',
+      });
+    }
+  });
+
+  app.post('/api/bunse/rooms/:id/messages', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const result = await postBunseMessageInStore({
+        roomId: req.params.id,
+        participantId: body.participantId,
+        kind: body.kind,
+        body: body.body,
+        clientMsgId: body.clientMsgId,
+      });
+      if (!result.deduplicated) {
+        notifyBunseRoomMessage(req.params.id, result.message, result.room);
+        if (!result.room.isMatchedPair) {
+          void broadcastCurrentLobbyState();
+        }
+      }
+      res.status(result.deduplicated ? 200 : 201).json({
+        ok: true,
+        message: result.message,
+        room: result.room,
+        deduplicated: result.deduplicated,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : '送信に失敗しました',
+      });
+    }
+  });
+
+  app.post('/api/bunse/match/join', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const result = await joinBunseMatchQueueInStore({
+        participantId: body.participantId,
+        nickname: body.nickname,
+        role: body.role,
+        desiredRole: body.desiredRole,
+        tags: body.tags,
+        intro: body.intro,
+      });
+      if (result.status === 'matched' && result.room && typeof body.participantId === 'string') {
+        const targets = [body.participantId.trim()];
+        if (result.peerParticipantId) targets.push(result.peerParticipantId);
+        notifyBunseMatchFound(targets, result.room);
+      }
+      void broadcastCurrentLobbyState();
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'マッチング開始に失敗しました',
+      });
+    }
+  });
+
+  app.post('/api/bunse/match/leave', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const result = await leaveBunseMatchQueueInStore({
+        participantId: body.participantId,
+      });
+      void broadcastCurrentLobbyState();
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'マッチング解除に失敗しました',
+      });
+    }
+  });
+
+  app.get('/api/bunse/match/status', async (req: Request, res: Response) => {
+    try {
+      const participantId = typeof req.query.participantId === 'string' ? req.query.participantId : '';
+      const result = await getBunseMatchStatusFromStore({ participantId });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'マッチング状態の取得に失敗しました',
       });
     }
   });

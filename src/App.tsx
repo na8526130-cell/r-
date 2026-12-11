@@ -12,6 +12,7 @@ import type { FormEvent } from 'react';
 import { AgeGate } from './components/AgeGate';
 import { CloudflareNotice } from './components/CloudflareNotice';
 import { DownloadsView } from './components/DownloadsView';
+import { BunseView } from './components/BunseView';
 import { HlsPlayer } from './components/HlsPlayer';
 import { MangaReader } from './components/MangaReader';
 import { NovelReader } from './components/NovelReader';
@@ -248,9 +249,56 @@ export default function App() {
   const [minhPagination, setMinhPagination] = useState<PaginationInfo>(EMPTY_PAGINATION);
   const [loadingMinh, setLoadingMinh] = useState(false);
 
+  // Eporner state
+  const [epornerLoaded, setEpornerLoaded] = useState(false);
+  const [epornerOrder, setEpornerOrder] = useState('top-weekly');
+  const [epornerQuery, setEpornerQuery] = useState('');
+  const [epornerVideos, setEpornerVideos] = useState<VideoCardItem[]>([]);
+  const [epornerPagination, setEpornerPagination] = useState<PaginationInfo>(EMPTY_PAGINATION);
+  const [loadingEporner, setLoadingEporner] = useState(false);
+
+  // xHamster state
+  const [xhamsterLoaded, setXhamsterLoaded] = useState(false);
+  const [xhamsterCat, setXhamsterCat] = useState('newest');
+  const [xhamsterQuery, setXhamsterQuery] = useState('');
+  const [xhamsterVideos, setXhamsterVideos] = useState<VideoCardItem[]>([]);
+  const [xhamsterPagination, setXhamsterPagination] = useState<PaginationInfo>(EMPTY_PAGINATION);
+  const [loadingXhamster, setLoadingXhamster] = useState(false);
+
+  // Rule34Video state
+  const [rule34videoLoaded, setRule34videoLoaded] = useState(false);
+  const [rule34videoSort, setRule34videoSort] = useState('latest');
+  const [rule34videoQuery, setRule34videoQuery] = useState('');
+  const [rule34videoVideos, setRule34videoVideos] = useState<VideoCardItem[]>([]);
+  const [rule34videoPagination, setRule34videoPagination] = useState<PaginationInfo>(EMPTY_PAGINATION);
+  const [loadingRule34video, setLoadingRule34video] = useState(false);
+
+  // Twidouga state
+  const [twidougaLoaded, setTwidougaLoaded] = useState(false);
+  const [twidougaPeriod, setTwidougaPeriod] = useState('daily');
+  const [twidougaVideos, setTwidougaVideos] = useState<VideoCardItem[]>([]);
+  const [twidougaPagination, setTwidougaPagination] = useState<PaginationInfo>(EMPTY_PAGINATION);
+  const [loadingTwidouga, setLoadingTwidouga] = useState(false);
+
+  // nhentai state
+  const [nhentaiLoaded, setNhentaiLoaded] = useState(false);
+  const [nhentaiSort, setNhentaiSort] = useState('date');
+  const [nhentaiQuery, setNhentaiQuery] = useState('');
+  const [nhentaiItems, setNhentaiItems] = useState<MangaCardItem[]>([]);
+  const [nhentaiPagination, setNhentaiPagination] = useState<PaginationInfo>(EMPTY_PAGINATION);
+  const [loadingNhentai, setLoadingNhentai] = useState(false);
+
+  // E-Hentai state
+  const [ehentaiLoaded, setEhentaiLoaded] = useState(false);
+  const [ehentaiCat, setEhentaiCat] = useState('');
+  const [ehentaiQuery, setEhentaiQuery] = useState('');
+  const [ehentaiItems, setEhentaiItems] = useState<MangaCardItem[]>([]);
+  const [ehentaiPagination, setEhentaiPagination] = useState<PaginationInfo>(EMPTY_PAGINATION);
+  const [loadingEhentai, setLoadingEhentai] = useState(false);
+
   // Shared Base64 gallery reader state
   const [lastGallerySite, setLastGallerySite] = useState<
-    'momonga' | 'hitomi' | 'nukibooks' | 'mangaraw' | 'pashalism' | 'eropuru'
+    'momonga' | 'hitomi' | 'nukibooks' | 'mangaraw' | 'pashalism' | 'eropuru' | 'nhentai' | 'ehentai'
   >('momonga');
   const [activeManga, setActiveManga] = useState<MangaDetail | null>(null);
   const [loadingMangaDetail, setLoadingMangaDetail] = useState(false);
@@ -1384,6 +1432,226 @@ export default function App() {
     [fetchCachedApiJson],
   );
 
+  const loadEporner = useCallback(
+    async (opts: { order?: string; q?: string; page?: number; refresh?: boolean }) => {
+      const order = opts.order ?? epornerOrder;
+      const q = (opts.q ?? '').trim();
+      const page = opts.page ?? 1;
+      setEpornerLoaded(true);
+      setEpornerOrder(order);
+      setEpornerQuery(q);
+      setLoadingEporner(true);
+      setCfBlock(null);
+      setErrorMessage('');
+
+      try {
+        const params = new URLSearchParams({ order, page: String(page) });
+        if (q) params.set('q', q);
+        const { ok, data } = await fetchCachedApiJson(
+          `/api/sites/eporner/list?${params.toString()}`,
+          Boolean(opts.refresh),
+        );
+        if (!ok || !data.ok) {
+          setErrorMessage(data.error || 'Eporner の取得に失敗しました');
+          return;
+        }
+        setEpornerVideos(data.videos ?? []);
+        setEpornerPagination(
+          data.pagination ?? { currentPage: page, hasNext: false, hasPrev: page > 1 },
+        );
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Eporner の通信に失敗しました');
+      } finally {
+        setLoadingEporner(false);
+      }
+    },
+    [epornerOrder, fetchCachedApiJson],
+  );
+
+  const loadXhamster = useCallback(
+    async (opts: { cat?: string; q?: string; page?: number; refresh?: boolean }) => {
+      const cat = opts.cat ?? xhamsterCat;
+      const q = (opts.q ?? '').trim();
+      const page = opts.page ?? 1;
+      setXhamsterLoaded(true);
+      setXhamsterCat(cat);
+      setXhamsterQuery(q);
+      setLoadingXhamster(true);
+      setCfBlock(null);
+      setErrorMessage('');
+
+      try {
+        const params = new URLSearchParams({ cat, page: String(page) });
+        if (q) params.set('q', q);
+        const { ok, data } = await fetchCachedApiJson(
+          `/api/sites/xhamster/list?${params.toString()}`,
+          Boolean(opts.refresh),
+        );
+        if (!ok || !data.ok) {
+          if (data.cloudflareBlocked) {
+            setCfBlock({ message: data.error, targetUrl: data.targetUrl });
+          } else {
+            setErrorMessage(data.error || 'xHamster の取得に失敗しました');
+          }
+          return;
+        }
+        setXhamsterVideos(data.videos ?? []);
+        setXhamsterPagination(
+          data.pagination ?? { currentPage: page, hasNext: false, hasPrev: page > 1 },
+        );
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'xHamster の通信に失敗しました');
+      } finally {
+        setLoadingXhamster(false);
+      }
+    },
+    [fetchCachedApiJson, xhamsterCat],
+  );
+
+  const loadRule34Video = useCallback(
+    async (opts: { sort?: string; q?: string; page?: number; refresh?: boolean }) => {
+      const sort = opts.sort ?? rule34videoSort;
+      const q = (opts.q ?? '').trim();
+      const page = opts.page ?? 1;
+      setRule34videoLoaded(true);
+      setRule34videoSort(sort);
+      setRule34videoQuery(q);
+      setLoadingRule34video(true);
+      setCfBlock(null);
+      setErrorMessage('');
+
+      try {
+        const params = new URLSearchParams({ sort, page: String(page) });
+        if (q) params.set('q', q);
+        const { ok, data } = await fetchCachedApiJson(
+          `/api/sites/rule34video/list?${params.toString()}`,
+          Boolean(opts.refresh),
+        );
+        if (!ok || !data.ok) {
+          if (data.cloudflareBlocked) {
+            setCfBlock({ message: data.error, targetUrl: data.targetUrl });
+          } else {
+            setErrorMessage(data.error || 'Rule34Video の取得に失敗しました');
+          }
+          return;
+        }
+        setRule34videoVideos(data.videos ?? []);
+        setRule34videoPagination(
+          data.pagination ?? { currentPage: page, hasNext: false, hasPrev: page > 1 },
+        );
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Rule34Video の通信に失敗しました');
+      } finally {
+        setLoadingRule34video(false);
+      }
+    },
+    [fetchCachedApiJson, rule34videoSort],
+  );
+
+  const loadTwidouga = useCallback(
+    async (period = 'daily', refresh = false) => {
+      setTwidougaLoaded(true);
+      setTwidougaPeriod(period);
+      setLoadingTwidouga(true);
+      setCfBlock(null);
+      setErrorMessage('');
+
+      try {
+        const params = new URLSearchParams({ period });
+        const { ok, data } = await fetchCachedApiJson(
+          `/api/sites/twidouga/list?${params.toString()}`,
+          refresh,
+        );
+        if (!ok || !data.ok) {
+          setErrorMessage(data.error || 'Twidouga の取得に失敗しました');
+          return;
+        }
+        setTwidougaVideos(data.videos ?? []);
+        setTwidougaPagination(
+          data.pagination ?? { currentPage: 1, hasNext: false, hasPrev: false },
+        );
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Twidouga の通信に失敗しました');
+      } finally {
+        setLoadingTwidouga(false);
+      }
+    },
+    [fetchCachedApiJson],
+  );
+
+  const loadNhentai = useCallback(
+    async (opts: { sort?: string; q?: string; page?: number; refresh?: boolean }) => {
+      const sort = opts.sort ?? nhentaiSort;
+      const q = (opts.q ?? '').trim();
+      const page = opts.page ?? 1;
+      setNhentaiLoaded(true);
+      setNhentaiSort(sort);
+      setNhentaiQuery(q);
+      setLoadingNhentai(true);
+      setCfBlock(null);
+      setErrorMessage('');
+
+      try {
+        const params = new URLSearchParams({ sort, page: String(page) });
+        if (q) params.set('q', q);
+        const { ok, data } = await fetchCachedApiJson(
+          `/api/sites/nhentai/list?${params.toString()}`,
+          Boolean(opts.refresh),
+        );
+        if (!ok || !data.ok) {
+          setErrorMessage(data.error || 'nhentai の取得に失敗しました');
+          return;
+        }
+        setNhentaiItems(data.items ?? []);
+        setNhentaiPagination(
+          data.pagination ?? { currentPage: page, hasNext: false, hasPrev: page > 1 },
+        );
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'nhentai の通信に失敗しました');
+      } finally {
+        setLoadingNhentai(false);
+      }
+    },
+    [fetchCachedApiJson, nhentaiSort],
+  );
+
+  const loadEhentai = useCallback(
+    async (opts: { cat?: string; q?: string; page?: number; refresh?: boolean }) => {
+      const cat = opts.cat ?? ehentaiCat;
+      const q = (opts.q ?? '').trim();
+      const page = opts.page ?? 1;
+      setEhentaiLoaded(true);
+      setEhentaiCat(cat);
+      setEhentaiQuery(q);
+      setLoadingEhentai(true);
+      setCfBlock(null);
+      setErrorMessage('');
+
+      try {
+        const params = new URLSearchParams({ page: String(page) });
+        if (cat) params.set('cat', cat);
+        if (q) params.set('q', q);
+        const { ok, data } = await fetchCachedApiJson(
+          `/api/sites/ehentai/list?${params.toString()}`,
+          Boolean(opts.refresh),
+        );
+        if (!ok || !data.ok) {
+          setErrorMessage(data.error || 'E-Hentai の取得に失敗しました');
+          return;
+        }
+        setEhentaiItems(data.items ?? []);
+        setEhentaiPagination(
+          data.pagination ?? { currentPage: page, hasNext: false, hasPrev: page > 1 },
+        );
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'E-Hentai の通信に失敗しました');
+      } finally {
+        setLoadingEhentai(false);
+      }
+    },
+    [ehentaiCat, fetchCachedApiJson],
+  );
+
   const ensureSiteLoaded = useCallback(
     (site: SiteId, forceReload = false) => {
       if (site === 'missav' && (!missavLoaded || forceReload)) {
@@ -1401,8 +1669,16 @@ export default function App() {
         void loadJable({ q: jableQuery, page: jablePagination.currentPage || 1, refresh: forceReload });
       } else if (site === 'xszav' && (!xszavLoaded || forceReload)) {
         void loadXszav({ q: xszavQuery, page: xszavPagination.currentPage || 1, refresh: forceReload });
+      } else if (site === 'eporner' && (!epornerLoaded || forceReload)) {
+        void loadEporner({ order: epornerOrder, q: epornerQuery, page: epornerPagination.currentPage || 1, refresh: forceReload });
+      } else if (site === 'xhamster' && (!xhamsterLoaded || forceReload)) {
+        void loadXhamster({ cat: xhamsterCat, q: xhamsterQuery, page: xhamsterPagination.currentPage || 1, refresh: forceReload });
+      } else if (site === 'rule34video' && (!rule34videoLoaded || forceReload)) {
+        void loadRule34Video({ sort: rule34videoSort, q: rule34videoQuery, page: rule34videoPagination.currentPage || 1, refresh: forceReload });
       } else if (site === 'twrank' && (!twrankLoaded || forceReload)) {
         void loadTwrank(twrankPeriod, twrankPagination.currentPage || 1, forceReload);
+      } else if (site === 'twidouga' && (!twidougaLoaded || forceReload)) {
+        void loadTwidouga(twidougaPeriod, forceReload);
       } else if (site === 'stripchat' && (!stripchatLoaded || forceReload)) {
         void loadStripchat({
           category: stripchatCategory,
@@ -1416,6 +1692,10 @@ export default function App() {
         void loadMomonga({ category: momongaCategory, q: momongaQuery, page: momongaPagination.currentPage || 1, refresh: forceReload });
       } else if (site === 'hitomi' && (!hitomiLoaded || forceReload)) {
         void loadHitomi({ category: hitomiCategory, q: hitomiQuery, page: hitomiPagination.currentPage || 1, refresh: forceReload });
+      } else if (site === 'nhentai' && (!nhentaiLoaded || forceReload)) {
+        void loadNhentai({ sort: nhentaiSort, q: nhentaiQuery, page: nhentaiPagination.currentPage || 1, refresh: forceReload });
+      } else if (site === 'ehentai' && (!ehentaiLoaded || forceReload)) {
+        void loadEhentai({ cat: ehentaiCat, q: ehentaiQuery, page: ehentaiPagination.currentPage || 1, refresh: forceReload });
       } else if (site === 'nukibooks' && (!nukibooksLoaded || forceReload)) {
         void loadNukibooks({
           category: nukibooksCategory,
@@ -1473,9 +1753,23 @@ export default function App() {
       xszavLoaded,
       xszavQuery,
       xszavPagination.currentPage,
+      epornerLoaded,
+      epornerOrder,
+      epornerQuery,
+      epornerPagination.currentPage,
+      xhamsterLoaded,
+      xhamsterCat,
+      xhamsterQuery,
+      xhamsterPagination.currentPage,
+      rule34videoLoaded,
+      rule34videoSort,
+      rule34videoQuery,
+      rule34videoPagination.currentPage,
       twrankLoaded,
       twrankPeriod,
       twrankPagination.currentPage,
+      twidougaLoaded,
+      twidougaPeriod,
       stripchatLoaded,
       stripchatCategory,
       stripchatQuery,
@@ -1492,6 +1786,14 @@ export default function App() {
       hitomiCategory,
       hitomiQuery,
       hitomiPagination.currentPage,
+      nhentaiLoaded,
+      nhentaiSort,
+      nhentaiQuery,
+      nhentaiPagination.currentPage,
+      ehentaiLoaded,
+      ehentaiCat,
+      ehentaiQuery,
+      ehentaiPagination.currentPage,
       nukibooksLoaded,
       nukibooksCategory,
       nukibooksType,
@@ -1532,11 +1834,17 @@ export default function App() {
       loadXvideos,
       loadJable,
       loadXszav,
+      loadEporner,
+      loadXhamster,
+      loadRule34Video,
       loadTwrank,
+      loadTwidouga,
       loadStripchat,
       loadPornhub,
       loadMomonga,
       loadHitomi,
+      loadNhentai,
+      loadEhentai,
       loadNukibooks,
       loadMangaraw,
       loadPashalism,
@@ -1606,7 +1914,7 @@ export default function App() {
   };
 
   const openGallery = async (
-    site: 'momonga' | 'hitomi' | 'nukibooks' | 'pashalism' | 'eropuru',
+    site: 'momonga' | 'hitomi' | 'nukibooks' | 'pashalism' | 'eropuru' | 'nhentai' | 'ehentai',
     item: MangaCardItem,
   ) => {
     setLastGallerySite(site);
@@ -1715,7 +2023,7 @@ export default function App() {
       pageUrl: video.url || undefined,
       thumbnail: video.thumbnail,
       qualityLabel:
-        site === 'twrank' || site === 'xvideos'
+        site === 'twrank' || site === 'twidouga' || site === 'xvideos' || site === 'rule34video'
           ? 'HTML5 MP4'
           : '最高画質',
       filenameBase: video.code || video.slug,
@@ -1781,6 +2089,18 @@ export default function App() {
       } else if (item.pageUrl?.includes('stripchat.')) {
         siteGuess = 'stripchat';
         urlGuess = item.pageUrl || `https://stripchat.com/${encodeURIComponent(item.slug || '')}`;
+      } else if (item.pageUrl?.includes('eporner.com')) {
+        siteGuess = 'eporner';
+        urlGuess = item.pageUrl || '';
+      } else if (item.pageUrl?.includes('xhamster.com')) {
+        siteGuess = 'xhamster';
+        urlGuess = item.pageUrl || '';
+      } else if (item.pageUrl?.includes('rule34video.com')) {
+        siteGuess = 'rule34video';
+        urlGuess = item.pageUrl || '';
+      } else if (item.code === 'TWIDOUGA') {
+        siteGuess = 'twidouga';
+        urlGuess = item.pageUrl || '';
       }
       void openVideoForPlayback(siteGuess, {
         slug: item.slug || 'video',
@@ -1869,6 +2189,7 @@ export default function App() {
     { id: 'portal', label: 'サイト一覧' },
     { id: 'browse', label: '動画・漫画・小説' },
     { id: 'okazu', label: 'おかず共有' },
+    { id: 'bunse', label: '匿名文セ' },
     { id: 'downloads', label: 'キュー・履歴', count: downloadManager.queue.length },
     { id: 'settings', label: '接続設定' },
   ];
@@ -2014,6 +2335,11 @@ export default function App() {
           <OkazuShareView apiBaseUrl={config.apiBaseUrl} authToken={authToken} />
         )}
 
+        {/* ANONYMOUS BUNSE TAB */}
+        {activeTab === 'bunse' && (
+          <BunseView apiBaseUrl={config.apiBaseUrl} authToken={authToken} />
+        )}
+
         {/* BROWSE TAB (Multi-Site) */}
         {activeTab === 'browse' && (
           <SiteBrowserView
@@ -2124,6 +2450,41 @@ export default function App() {
             xszavPagination={xszavPagination}
             loadingXszav={loadingXszav}
             onLoadXszav={(opts) => void loadXszav(opts)}
+            epornerOrder={epornerOrder}
+            epornerQuery={epornerQuery}
+            epornerVideos={epornerVideos}
+            epornerPagination={epornerPagination}
+            loadingEporner={loadingEporner}
+            onLoadEporner={(opts) => void loadEporner(opts)}
+            xhamsterCat={xhamsterCat}
+            xhamsterQuery={xhamsterQuery}
+            xhamsterVideos={xhamsterVideos}
+            xhamsterPagination={xhamsterPagination}
+            loadingXhamster={loadingXhamster}
+            onLoadXhamster={(opts) => void loadXhamster(opts)}
+            rule34videoSort={rule34videoSort}
+            rule34videoQuery={rule34videoQuery}
+            rule34videoVideos={rule34videoVideos}
+            rule34videoPagination={rule34videoPagination}
+            loadingRule34video={loadingRule34video}
+            onLoadRule34video={(opts) => void loadRule34Video(opts)}
+            twidougaPeriod={twidougaPeriod}
+            twidougaVideos={twidougaVideos}
+            twidougaPagination={twidougaPagination}
+            loadingTwidouga={loadingTwidouga}
+            onLoadTwidouga={(period, refresh) => void loadTwidouga(period, refresh)}
+            nhentaiSort={nhentaiSort}
+            nhentaiQuery={nhentaiQuery}
+            nhentaiItems={nhentaiItems}
+            nhentaiPagination={nhentaiPagination}
+            loadingNhentai={loadingNhentai}
+            onLoadNhentai={(opts) => void loadNhentai(opts)}
+            ehentaiCat={ehentaiCat}
+            ehentaiQuery={ehentaiQuery}
+            ehentaiItems={ehentaiItems}
+            ehentaiPagination={ehentaiPagination}
+            loadingEhentai={loadingEhentai}
+            onLoadEhentai={(opts) => void loadEhentai(opts)}
             hkenMode={hkenMode}
             hkenQuery={hkenQuery}
             hkenItems={hkenItems}

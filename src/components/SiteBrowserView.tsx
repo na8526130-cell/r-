@@ -35,6 +35,10 @@ import { buildCdnImageUrl, DEFAULT_CDN_BASE } from '../utils/apiBase';
 import { gasProxyImageDataUrl, isGasRuntime } from '../utils/gasTransport';
 import { CloudflareNotice } from './CloudflareNotice';
 import { PokakitoView } from './PokakitoView';
+import { AsmrView } from './AsmrView';
+import { RedgifsView } from './RedgifsView';
+import { BooruView } from './BooruView';
+import { LongNovelView } from './LongNovelView';
 
 const SAFE_BASE64_IMAGE_RE =
   /^data:image\/(jpeg|jpg|png|webp|gif|avif);base64,[A-Za-z0-9+/=]+$/i;
@@ -296,20 +300,72 @@ const MINH_CATEGORIES = [
   { value: 'lewd', label: '淫乱・ハード' },
 ];
 
+const EPORNER_ORDERS = [
+  { value: 'top-weekly', label: '週間TOP' },
+  { value: 'top-monthly', label: '月間TOP' },
+  { value: 'most-popular', label: '人気順' },
+  { value: 'top-rated', label: '高評価' },
+  { value: 'latest', label: '新着' },
+  { value: 'longest', label: '長尺順' },
+];
+
+const XHAMSTER_CATS = [
+  { value: 'newest', label: '新着' },
+  { value: 'best', label: '週間人気' },
+  { value: 'japanese', label: '日本人' },
+];
+
+const RULE34VIDEO_SORTS = [
+  { value: 'latest', label: '新着アニメ' },
+  { value: 'most_popular', label: '人気順' },
+  { value: 'top_rated', label: '高評価' },
+];
+
+const TWIDOUGA_PERIODS = [
+  { value: 'daily', label: '24時間ランキング' },
+  { value: 'realtime', label: 'リアルタイム' },
+  { value: 'weekly', label: '週間ランキング' },
+  { value: 'monthly', label: '月間ランキング' },
+];
+
+const NHENTAI_SORTS = [
+  { value: 'date', label: '新着順' },
+  { value: 'popular', label: '人気順' },
+];
+
+const EHENTAI_CATS = [
+  { value: '', label: 'すべて' },
+  { value: '1021', label: '同人誌' },
+  { value: '1019', label: '商業漫画' },
+  { value: '1015', label: 'Artist CG' },
+  { value: '1007', label: 'Game CG' },
+  { value: '991', label: 'Image Set' },
+];
+
 const SITE_TABS: Array<{ id: SiteId; label: string }> = [
   { id: 'missav', label: 'MissAV' },
   { id: 'xvideos', label: 'XVideos' },
   { id: 'jable', label: 'Jable.tv' },
   { id: 'xszav', label: 'XSZ-AV' },
+  { id: 'eporner', label: 'Eporner' },
+  { id: 'xhamster', label: 'xHamster' },
+  { id: 'rule34video', label: 'Rule34Video' },
   { id: 'twrank', label: 'Twrank' },
+  { id: 'twidouga', label: 'Twidouga' },
+  { id: 'redgifs', label: 'RedGIFs' },
   { id: 'stripchat', label: 'Stripchat' },
+  { id: 'asmr', label: 'ASMR.one' },
   { id: 'momonga', label: 'momon-ga' },
   { id: 'hitomi', label: 'Hitomi.la' },
+  { id: 'nhentai', label: 'nhentai' },
+  { id: 'ehentai', label: 'E-Hentai' },
   { id: 'nukibooks', label: 'NukiBooks' },
   { id: 'mangaraw', label: 'MangaRaw' },
+  { id: 'booru', label: 'Booru' },
   { id: 'pashalism', label: 'ぱしゃりずむ' },
   { id: 'eropuru', label: 'エロプル' },
   { id: 'pokakito', label: 'ポッカキット' },
+  { id: 'longnovel', label: '長編R18小説' },
   { id: 'hken', label: 'エチケン' },
   { id: 'minh', label: 'min-h' },
   { id: 'pornhub', label: 'Pornhub' },
@@ -439,7 +495,7 @@ interface SiteBrowserViewProps {
   onLoadEropuru: (opts: { path?: string; p?: number; s?: string; refresh?: boolean }) => void;
   // Shared Base64 gallery opener
   onOpenGallery: (
-    site: 'momonga' | 'hitomi' | 'nukibooks' | 'pashalism' | 'eropuru',
+    site: 'momonga' | 'hitomi' | 'nukibooks' | 'pashalism' | 'eropuru' | 'nhentai' | 'ehentai',
     item: MangaCardItem,
   ) => void;
   // xvideos
@@ -460,6 +516,47 @@ interface SiteBrowserViewProps {
   xszavPagination: PaginationInfo;
   loadingXszav: boolean;
   onLoadXszav: (opts: { q?: string; page?: number; refresh?: boolean }) => void;
+  // eporner
+  epornerOrder: string;
+  epornerQuery: string;
+  epornerVideos: VideoCardItem[];
+  epornerPagination: PaginationInfo;
+  loadingEporner: boolean;
+  onLoadEporner: (opts: { order?: string; q?: string; page?: number; refresh?: boolean }) => void;
+  // xhamster
+  xhamsterCat: string;
+  xhamsterQuery: string;
+  xhamsterVideos: VideoCardItem[];
+  xhamsterPagination: PaginationInfo;
+  loadingXhamster: boolean;
+  onLoadXhamster: (opts: { cat?: string; q?: string; page?: number; refresh?: boolean }) => void;
+  // rule34video
+  rule34videoSort: string;
+  rule34videoQuery: string;
+  rule34videoVideos: VideoCardItem[];
+  rule34videoPagination: PaginationInfo;
+  loadingRule34video: boolean;
+  onLoadRule34video: (opts: { sort?: string; q?: string; page?: number; refresh?: boolean }) => void;
+  // twidouga
+  twidougaPeriod: string;
+  twidougaVideos: VideoCardItem[];
+  twidougaPagination: PaginationInfo;
+  loadingTwidouga: boolean;
+  onLoadTwidouga: (period: string, refresh?: boolean) => void;
+  // nhentai
+  nhentaiSort: string;
+  nhentaiQuery: string;
+  nhentaiItems: MangaCardItem[];
+  nhentaiPagination: PaginationInfo;
+  loadingNhentai: boolean;
+  onLoadNhentai: (opts: { sort?: string; q?: string; page?: number; refresh?: boolean }) => void;
+  // ehentai
+  ehentaiCat: string;
+  ehentaiQuery: string;
+  ehentaiItems: MangaCardItem[];
+  ehentaiPagination: PaginationInfo;
+  loadingEhentai: boolean;
+  onLoadEhentai: (opts: { cat?: string; q?: string; page?: number; refresh?: boolean }) => void;
   // hken
   hkenMode: string;
   hkenQuery: string;
@@ -607,6 +704,41 @@ export function SiteBrowserView({
   xszavPagination,
   loadingXszav,
   onLoadXszav,
+  epornerOrder,
+  epornerQuery,
+  epornerVideos,
+  epornerPagination,
+  loadingEporner,
+  onLoadEporner,
+  xhamsterCat,
+  xhamsterQuery,
+  xhamsterVideos,
+  xhamsterPagination,
+  loadingXhamster,
+  onLoadXhamster,
+  rule34videoSort,
+  rule34videoQuery,
+  rule34videoVideos,
+  rule34videoPagination,
+  loadingRule34video,
+  onLoadRule34video,
+  twidougaPeriod,
+  twidougaVideos,
+  twidougaPagination,
+  loadingTwidouga,
+  onLoadTwidouga,
+  nhentaiSort,
+  nhentaiQuery,
+  nhentaiItems,
+  nhentaiPagination,
+  loadingNhentai,
+  onLoadNhentai,
+  ehentaiCat,
+  ehentaiQuery,
+  ehentaiItems,
+  ehentaiPagination,
+  loadingEhentai,
+  onLoadEhentai,
   hkenMode,
   hkenQuery,
   hkenItems,
@@ -646,11 +778,17 @@ export function SiteBrowserView({
     (activeSite === 'xvideos' && !loadingXvideos && xvideosVideos.length === 0) ||
     (activeSite === 'jable' && !loadingJable && jableVideos.length === 0) ||
     (activeSite === 'xszav' && !loadingXszav && xszavVideos.length === 0) ||
+    (activeSite === 'eporner' && !loadingEporner && epornerVideos.length === 0) ||
+    (activeSite === 'xhamster' && !loadingXhamster && xhamsterVideos.length === 0) ||
+    (activeSite === 'rule34video' && !loadingRule34video && rule34videoVideos.length === 0) ||
     (activeSite === 'twrank' && !loadingTwrank && twrankVideos.length === 0) ||
+    (activeSite === 'twidouga' && !loadingTwidouga && twidougaVideos.length === 0) ||
     (activeSite === 'stripchat' && !loadingStripchat && stripchatVideos.length === 0) ||
     (activeSite === 'pornhub' && !loadingPornhub && pornhubVideos.length === 0) ||
     (activeSite === 'momonga' && !loadingMomonga && momongaItems.length === 0) ||
     (activeSite === 'hitomi' && !loadingHitomi && hitomiItems.length === 0) ||
+    (activeSite === 'nhentai' && !loadingNhentai && nhentaiItems.length === 0) ||
+    (activeSite === 'ehentai' && !loadingEhentai && ehentaiItems.length === 0) ||
     (activeSite === 'nukibooks' && !loadingNukibooks && nukibooksItems.length === 0) ||
     (activeSite === 'mangaraw' && !mangarawSelectedManga && !loadingMangaraw && mangarawItems.length === 0) ||
     (activeSite === 'pashalism' && !loadingPashalism && pashalismItems.length === 0) ||
@@ -699,10 +837,15 @@ export function SiteBrowserView({
     else if (activeSite === 'xvideos') setSearchDraft(xvideosQuery);
     else if (activeSite === 'jable') setSearchDraft(jableQuery);
     else if (activeSite === 'xszav') setSearchDraft(xszavQuery);
+    else if (activeSite === 'eporner') setSearchDraft(epornerQuery);
+    else if (activeSite === 'xhamster') setSearchDraft(xhamsterQuery);
+    else if (activeSite === 'rule34video') setSearchDraft(rule34videoQuery);
     else if (activeSite === 'stripchat') setSearchDraft(stripchatQuery);
     else if (activeSite === 'pornhub') setSearchDraft(pornhubQuery);
     else if (activeSite === 'momonga') setSearchDraft(momongaQuery);
     else if (activeSite === 'hitomi') setSearchDraft(hitomiQuery);
+    else if (activeSite === 'nhentai') setSearchDraft(nhentaiQuery);
+    else if (activeSite === 'ehentai') setSearchDraft(ehentaiQuery);
     else if (activeSite === 'nukibooks') setSearchDraft(nukibooksQuery);
     else if (activeSite === 'mangaraw') setSearchDraft(mangarawQuery);
     else if (activeSite === 'pashalism') setSearchDraft(pashalismQuery);
@@ -717,10 +860,15 @@ export function SiteBrowserView({
     xvideosQuery,
     jableQuery,
     xszavQuery,
+    epornerQuery,
+    xhamsterQuery,
+    rule34videoQuery,
     stripchatQuery,
     pornhubQuery,
     momongaQuery,
     hitomiQuery,
+    nhentaiQuery,
+    ehentaiQuery,
     nukibooksQuery,
     mangarawQuery,
     pashalismQuery,
@@ -743,6 +891,12 @@ export function SiteBrowserView({
       onLoadJable({ q, page: 1 });
     } else if (activeSite === 'xszav') {
       onLoadXszav({ q, page: 1 });
+    } else if (activeSite === 'eporner') {
+      onLoadEporner({ order: epornerOrder, q, page: 1 });
+    } else if (activeSite === 'xhamster') {
+      onLoadXhamster({ cat: xhamsterCat, q, page: 1 });
+    } else if (activeSite === 'rule34video') {
+      onLoadRule34video({ sort: rule34videoSort, q, page: 1 });
     } else if (activeSite === 'stripchat') {
       onLoadStripchat({ category: stripchatCategory, q, page: 1 });
     } else if (activeSite === 'pornhub') {
@@ -751,6 +905,10 @@ export function SiteBrowserView({
       onLoadMomonga({ category: momongaCategory, q, page: 1 });
     } else if (activeSite === 'hitomi') {
       onLoadHitomi({ category: hitomiCategory, q, page: 1 });
+    } else if (activeSite === 'nhentai') {
+      onLoadNhentai({ sort: nhentaiSort, q, page: 1 });
+    } else if (activeSite === 'ehentai') {
+      onLoadEhentai({ cat: ehentaiCat, q, page: 1 });
     } else if (activeSite === 'nukibooks') {
       onLoadNukibooks({ category: nukibooksCategory, type: nukibooksType, q, page: 1 });
     } else if (activeSite === 'mangaraw') {
@@ -1004,7 +1162,13 @@ export function SiteBrowserView({
           })}
         </div>
 
-        {activeSite !== 'twrank' && activeSite !== 'eropuru' && (
+        {activeSite !== 'twrank' &&
+          activeSite !== 'twidouga' &&
+          activeSite !== 'eropuru' &&
+          activeSite !== 'asmr' &&
+          activeSite !== 'redgifs' &&
+          activeSite !== 'booru' &&
+          activeSite !== 'longnovel' && (
           <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
             <div className="relative">
               <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1017,19 +1181,25 @@ export function SiteBrowserView({
                     ? '漫画・作家を検索...'
                     : activeSite === 'hitomi'
                       ? 'Hitomi.la を検索 (タグ/作家)...'
-                      : activeSite === 'nukibooks'
-                        ? 'NukiBooks を検索...'
-                        : activeSite === 'mangaraw'
-                          ? 'MangaRaw を検索 (2文字以上)...'
-                          : activeSite === 'pashalism'
-                            ? 'ぱしゃりずむを検索...'
-                            : activeSite === 'pokakito'
-                              ? 'ポッカキットを検索 (キーワード)...'
-                              : activeSite === 'hken' || activeSite === 'minh'
-                                ? '小説・体験談を検索...'
-                                : activeSite === 'stripchat'
-                                  ? '配信者名・キーワードを検索...'
-                                  : '動画を検索（キーワード・品番）...'
+                      : activeSite === 'nhentai'
+                        ? 'nhentai を検索 (japanese / タイトル)...'
+                        : activeSite === 'ehentai'
+                          ? 'E-Hentai を検索 (タグ/作品)...'
+                          : activeSite === 'nukibooks'
+                            ? 'NukiBooks を検索...'
+                            : activeSite === 'mangaraw'
+                              ? 'MangaRaw を検索 (2文字以上)...'
+                              : activeSite === 'pashalism'
+                                ? 'ぱしゃりずむを検索...'
+                                : activeSite === 'pokakito'
+                                  ? 'ポッカキットを検索 (キーワード)...'
+                                  : activeSite === 'hken' || activeSite === 'minh'
+                                    ? '小説・体験談を検索...'
+                                    : activeSite === 'stripchat'
+                                      ? '配信者名・キーワードを検索...'
+                                      : activeSite === 'rule34video'
+                                        ? 'Rule34Video タグ検索 (例: genshin, 3d)...'
+                                        : '動画を検索（キーワード・品番）...'
                 }
                 className="w-56 sm:w-64 rounded-lg border border-zinc-800 bg-[#111520] pl-9 pr-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
               />
@@ -1380,6 +1550,286 @@ export function SiteBrowserView({
             twrankPagination,
             (nextPage) => onLoadTwrank(twrankPeriod, nextPage),
             '動画ランキングを取得できませんでした。',
+          )}
+        </div>
+      )}
+
+      {/* TWIDOUGA BACKUP VIEW */}
+      {activeSite === 'twidouga' && (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h1 className="text-xl font-bold text-white">Twidouga · Twitter保存ランキング予備</h1>
+              <p className="text-xs text-zinc-400">
+                twidouga.net の動画をクリックすると直接 MP4 ストリーム再生および保存ができます。
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-zinc-800 bg-[#111520] p-1">
+                {TWIDOUGA_PERIODS.map((p) => (
+                  <button
+                    key={p.value}
+                    type="button"
+                    onClick={() => onLoadTwidouga(p.value)}
+                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      twidougaPeriod === p.value
+                        ? 'bg-rose-600 text-white'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => onLoadTwidouga(twidougaPeriod, true)}
+                disabled={loadingTwidouga}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingTwidouga ? 'animate-spin' : ''}`} />
+                再取得
+              </button>
+            </div>
+          </div>
+
+          {renderVideoGrid(
+            'twidouga',
+            twidougaVideos,
+            loadingTwidouga,
+            twidougaPagination,
+            () => onLoadTwidouga(twidougaPeriod),
+            'Twidouga からランキングを取得できませんでした。',
+          )}
+        </div>
+      )}
+
+      {/* EPORNER VIEW */}
+      {activeSite === 'eporner' && (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2.5">
+                {epornerQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchDraft('');
+                      onLoadEporner({ order: epornerOrder, q: '', page: 1 });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#111520] px-2.5 py-1 text-xs text-zinc-300 hover:text-white hover:bg-zinc-800 transition-colors whitespace-nowrap"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    一覧へ戻る
+                  </button>
+                )}
+                <h1 className="text-xl font-bold text-white">
+                  Eporner · 海外高画質 / 4K / 長尺
+                  {epornerQuery ? ` · 検索: ${epornerQuery}` : ''}
+                </h1>
+              </div>
+              <p className="text-xs text-zinc-400">
+                eporner.com から最大 1080p MP4 / HLS ストリームを抽出して再生・保存できます。
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <SlidersHorizontal className="w-4 h-4 text-zinc-500" />
+              <select
+                value={epornerOrder}
+                onChange={(e) =>
+                  onLoadEporner({ order: e.target.value, q: epornerQuery, page: 1 })
+                }
+                className="rounded-lg border border-zinc-800 bg-[#111520] px-3 py-1.5 text-xs text-zinc-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+              >
+                {EPORNER_ORDERS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() =>
+                  onLoadEporner({
+                    order: epornerOrder,
+                    q: epornerQuery,
+                    page: epornerPagination.currentPage,
+                    refresh: true,
+                  })
+                }
+                disabled={loadingEporner}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingEporner ? 'animate-spin' : ''}`} />
+                再取得
+              </button>
+            </div>
+          </div>
+
+          {renderVideoGrid(
+            'eporner',
+            epornerVideos,
+            loadingEporner,
+            epornerPagination,
+            (nextPage) => onLoadEporner({ order: epornerOrder, q: epornerQuery, page: nextPage }),
+            epornerQuery
+              ? `「${epornerQuery}」に一致する動画が見つかりませんでした。`
+              : 'Eporner の動画一覧を取得できませんでした。',
+          )}
+        </div>
+      )}
+
+      {/* XHAMSTER VIEW */}
+      {activeSite === 'xhamster' && (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2.5">
+                {xhamsterQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchDraft('');
+                      onLoadXhamster({ cat: xhamsterCat, q: '', page: 1 });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#111520] px-2.5 py-1 text-xs text-zinc-300 hover:text-white hover:bg-zinc-800 transition-colors whitespace-nowrap"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    一覧へ戻る
+                  </button>
+                )}
+                <h1 className="text-xl font-bold text-white">
+                  xHamster · 素人 / 個人撮影 / 人気動画
+                  {xhamsterQuery ? ` · 検索: ${xhamsterQuery}` : ''}
+                </h1>
+              </div>
+              <p className="text-xs text-zinc-400">
+                jp.xhamster.com の動画一覧・検索から HLS / MP4 ストリームを抽出して再生できます。
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-zinc-800 bg-[#111520] p-1">
+                {XHAMSTER_CATS.map((c) => (
+                  <button
+                    key={c.value}
+                    type="button"
+                    onClick={() => onLoadXhamster({ cat: c.value, q: '', page: 1 })}
+                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      !xhamsterQuery && xhamsterCat === c.value
+                        ? 'bg-rose-600 text-white'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onLoadXhamster({
+                    cat: xhamsterCat,
+                    q: xhamsterQuery,
+                    page: xhamsterPagination.currentPage,
+                    refresh: true,
+                  })
+                }
+                disabled={loadingXhamster}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingXhamster ? 'animate-spin' : ''}`} />
+                再取得
+              </button>
+            </div>
+          </div>
+
+          {renderVideoGrid(
+            'xhamster',
+            xhamsterVideos,
+            loadingXhamster,
+            xhamsterPagination,
+            (nextPage) => onLoadXhamster({ cat: xhamsterCat, q: xhamsterQuery, page: nextPage }),
+            xhamsterQuery
+              ? `「${xhamsterQuery}」に一致する動画が見つかりませんでした。`
+              : 'xHamster の動画一覧を取得できませんでした。',
+          )}
+        </div>
+      )}
+
+      {/* RULE34VIDEO (2D / 3D ANIME) VIEW */}
+      {activeSite === 'rule34video' && (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2.5">
+                {rule34videoQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchDraft('');
+                      onLoadRule34video({ sort: rule34videoSort, q: '', page: 1 });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#111520] px-2.5 py-1 text-xs text-zinc-300 hover:text-white hover:bg-zinc-800 transition-colors whitespace-nowrap"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    一覧へ戻る
+                  </button>
+                )}
+                <h1 className="text-xl font-bold text-white">
+                  Rule34Video · アダルトアニメ / 3Dアニメ特化
+                  {rule34videoQuery ? ` · 検索: ${rule34videoQuery}` : ''}
+                </h1>
+              </div>
+              <p className="text-xs text-zinc-400">
+                2D・3Dエロアニメ動画をタグ・作品名検索から高画質 MP4 で再生・保存できます。
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-zinc-800 bg-[#111520] p-1">
+                {RULE34VIDEO_SORTS.map((s) => (
+                  <button
+                    key={s.value}
+                    type="button"
+                    onClick={() => onLoadRule34video({ sort: s.value, q: '', page: 1 })}
+                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      !rule34videoQuery && rule34videoSort === s.value
+                        ? 'bg-rose-600 text-white'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onLoadRule34video({
+                    sort: rule34videoSort,
+                    q: rule34videoQuery,
+                    page: rule34videoPagination.currentPage,
+                    refresh: true,
+                  })
+                }
+                disabled={loadingRule34video}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingRule34video ? 'animate-spin' : ''}`} />
+                再取得
+              </button>
+            </div>
+          </div>
+
+          {renderVideoGrid(
+            'rule34video',
+            rule34videoVideos,
+            loadingRule34video,
+            rule34videoPagination,
+            (nextPage) =>
+              onLoadRule34video({ sort: rule34videoSort, q: rule34videoQuery, page: nextPage }),
+            rule34videoQuery
+              ? `「${rule34videoQuery}」に一致するアニメが見つかりませんでした。`
+              : 'Rule34Video の動画一覧を取得できませんでした。',
           )}
         </div>
       )}
@@ -1739,6 +2189,225 @@ export function SiteBrowserView({
                 onLoadHitomi({
                   category: hitomiCategory,
                   q: hitomiQuery,
+                  page: nextPage,
+                }),
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* NHENTAI MANGA VIEW */}
+      {activeSite === 'nhentai' && (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h1 className="text-xl font-bold text-white">
+                nhentai · 漫画・同人誌（Base64変換）
+                {nhentaiQuery ? ` · 検索: ${nhentaiQuery}` : ''}
+              </h1>
+              <p className="text-xs text-zinc-400">
+                nhentai.net の同人誌・CG集をサムネイル付きで探し、Base64 画像リーダーで閲覧・CBZ/PDF保存できます。
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {nhentaiQuery && (
+                <div className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-[#111520] p-1">
+                  {NHENTAI_SORTS.map((s) => (
+                    <button
+                      key={s.value}
+                      type="button"
+                      onClick={() => onLoadNhentai({ sort: s.value, q: nhentaiQuery, page: 1 })}
+                      className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                        nhentaiSort === s.value
+                          ? 'bg-rose-600 text-white'
+                          : 'text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  onLoadNhentai({
+                    sort: nhentaiSort,
+                    q: nhentaiQuery,
+                    page: nhentaiPagination.currentPage,
+                    refresh: true,
+                  })
+                }
+                disabled={loadingNhentai}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingNhentai ? 'animate-spin' : ''}`} />
+                再取得
+              </button>
+            </div>
+          </div>
+
+          {loadingNhentai ? (
+            <div className="py-16 flex flex-col items-center justify-center gap-3 text-zinc-400">
+              <Loader2 className="w-6 h-6 animate-spin text-rose-500" />
+              <span className="text-sm">nhentai 一覧を取得しサムネイルを Base64 変換中...</span>
+            </div>
+          ) : nhentaiItems.length === 0 ? (
+            hasInlineNotice ? (
+              renderInlineNotice()
+            ) : (
+              <div className="rounded-xl border border-zinc-800/80 bg-[#111520] p-10 text-center space-y-2">
+                <BookOpen className="w-8 h-8 text-zinc-600 mx-auto" />
+                <p className="text-sm text-zinc-300">作品が見つかりませんでした。</p>
+              </div>
+            )
+          ) : (
+            <div className="space-y-6">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
+                {nhentaiItems.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onOpenGallery('nhentai', item)}
+                    className="group text-left space-y-2.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded-lg"
+                  >
+                    <MediaThumbnail
+                      src={item.thumbnail}
+                      alt={item.title}
+                      code={item.id}
+                      portrait
+                      apiBaseUrl={apiBaseUrl}
+                      cdnBaseUrl={cdnBaseUrl}
+                    />
+                    <div className="space-y-1 px-0.5">
+                      <h3 className="text-sm font-medium text-zinc-200 group-hover:text-white line-clamp-2 leading-snug">
+                        {item.title}
+                      </h3>
+                      {(item.label || item.countText) && (
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs font-mono tabular-nums text-zinc-500">
+                          {item.label && <span className="text-rose-400 truncate max-w-[140px]">{item.label}</span>}
+                          {item.countText && <span>{item.countText}</span>}
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              {renderPagination(nhentaiPagination, (nextPage) =>
+                onLoadNhentai({
+                  sort: nhentaiSort,
+                  q: nhentaiQuery,
+                  page: nextPage,
+                }),
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* E-HENTAI MANGA / CG VIEW */}
+      {activeSite === 'ehentai' && (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h1 className="text-xl font-bold text-white">
+                E-Hentai · CG集 / 同人誌（Base64変換）
+                {ehentaiQuery ? ` · 検索: ${ehentaiQuery}` : ''}
+              </h1>
+              <p className="text-xs text-zinc-400">
+                e-hentai.org のフルカラーCG集・同人誌・漫画を検索し、全ページ Base64 変換で閲覧・保存できます。
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-zinc-800 bg-[#111520] p-1">
+                {EHENTAI_CATS.map((cat) => (
+                  <button
+                    key={cat.value || 'all'}
+                    type="button"
+                    onClick={() => onLoadEhentai({ cat: cat.value, q: ehentaiQuery, page: 1 })}
+                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      ehentaiCat === cat.value
+                        ? 'bg-rose-600 text-white'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onLoadEhentai({
+                    cat: ehentaiCat,
+                    q: ehentaiQuery,
+                    page: ehentaiPagination.currentPage,
+                    refresh: true,
+                  })
+                }
+                disabled={loadingEhentai}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingEhentai ? 'animate-spin' : ''}`} />
+                再取得
+              </button>
+            </div>
+          </div>
+
+          {loadingEhentai ? (
+            <div className="py-16 flex flex-col items-center justify-center gap-3 text-zinc-400">
+              <Loader2 className="w-6 h-6 animate-spin text-rose-500" />
+              <span className="text-sm">E-Hentai 一覧を取得しサムネイルを Base64 変換中...</span>
+            </div>
+          ) : ehentaiItems.length === 0 ? (
+            hasInlineNotice ? (
+              renderInlineNotice()
+            ) : (
+              <div className="rounded-xl border border-zinc-800/80 bg-[#111520] p-10 text-center space-y-2">
+                <BookOpen className="w-8 h-8 text-zinc-600 mx-auto" />
+                <p className="text-sm text-zinc-300">作品が見つかりませんでした。</p>
+              </div>
+            )
+          ) : (
+            <div className="space-y-6">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
+                {ehentaiItems.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onOpenGallery('ehentai', item)}
+                    className="group text-left space-y-2.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded-lg"
+                  >
+                    <MediaThumbnail
+                      src={item.thumbnail}
+                      alt={item.title}
+                      code={item.id}
+                      portrait
+                      apiBaseUrl={apiBaseUrl}
+                      cdnBaseUrl={cdnBaseUrl}
+                    />
+                    <div className="space-y-1 px-0.5">
+                      <h3 className="text-sm font-medium text-zinc-200 group-hover:text-white line-clamp-2 leading-snug">
+                        {item.title}
+                      </h3>
+                      {(item.label || item.countText || item.date) && (
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs font-mono tabular-nums text-zinc-500">
+                          {item.label && <span className="text-rose-400 truncate max-w-[140px]">{item.label}</span>}
+                          {item.countText && <span>{item.countText}</span>}
+                          {item.date && <span>{item.date}</span>}
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              {renderPagination(ehentaiPagination, (nextPage) =>
+                onLoadEhentai({
+                  cat: ehentaiCat,
+                  q: ehentaiQuery,
                   page: nextPage,
                 }),
               )}
@@ -2787,6 +3456,37 @@ export function SiteBrowserView({
           queue={queue}
           onEnqueueDownload={onEnqueueDownload}
           onOpenInMainPlayer={onOpenInMainPlayer}
+        />
+      )}
+      {/* ASMR.ONE VIEW */}
+      {activeSite === 'asmr' && (
+        <AsmrView
+          apiBaseUrl={apiBaseUrl}
+          cdnBaseUrl={cdnBaseUrl}
+          buildHeaders={buildHeaders}
+        />
+      )}
+      {/* REDGIFS SHORTS VIEW */}
+      {activeSite === 'redgifs' && (
+        <RedgifsView
+          apiBaseUrl={apiBaseUrl}
+          cdnBaseUrl={cdnBaseUrl}
+          buildHeaders={buildHeaders}
+        />
+      )}
+      {/* BOORU TAG IMAGE VIEW */}
+      {activeSite === 'booru' && (
+        <BooruView
+          apiBaseUrl={apiBaseUrl}
+          cdnBaseUrl={cdnBaseUrl}
+          buildHeaders={buildHeaders}
+        />
+      )}
+      {/* LONG R18 NOVEL SERIES VIEW */}
+      {activeSite === 'longnovel' && (
+        <LongNovelView
+          apiBaseUrl={apiBaseUrl}
+          buildHeaders={buildHeaders}
         />
       )}
     </section>

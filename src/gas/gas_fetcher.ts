@@ -931,9 +931,162 @@ export const DEFAULT_ALLOWED_SITE_HOSTS = [
   'movie.po-kaki-to.com',
   'movie2.po-kaki-to.com',
   'f2-movie.po-kaki-to.com',
+  'api.asmr-200.com',
+  'api.asmr.one',
+  'asmr-200.com',
+  'asmr.one',
+  'raw.kiko-play-niptan.one',
+  'kiko-play-niptan.one',
+  'dlsite.jp',
+  'img.dlsite.jp',
+  'rule34video.com',
+  'www.rule34video.com',
+  'eporner.com',
+  'www.eporner.com',
+  'gvideo.eporner.com',
+  'imggen.eporner.com',
+  'jp.xhamster.com',
+  'xhamster.com',
+  'www.xhamster.com',
+  'xhcdn.com',
+  'twidouga.net',
+  'www.twidouga.net',
+  'video.twimg.com',
+  'pbs.twimg.com',
+  'api.redgifs.com',
+  'redgifs.com',
+  'www.redgifs.com',
+  'media.redgifs.com',
+  'xbooru.com',
+  'img.xbooru.com',
+  'yande.re',
+  'files.yande.re',
+  'assets.yande.re',
+  'nhentai.net',
+  'i.nhentai.net',
+  't.nhentai.net',
+  'e-hentai.org',
+  'ehgt.org',
+  'hath.network',
+  'www.pixiv.net',
+  'pixiv.net',
+  'i.pximg.net',
+  'kakuyomu.jp',
+  'www.kakuyomu.jp',
+  'api.syosetu.com',
 ];
 
 export const ALL_ALLOWED_SITE_HOSTS = DEFAULT_ALLOWED_SITE_HOSTS;
+
+const SAFE_AUDIO_MIME_RE = /^(audio\/(mpeg|mp3|wav|x-wav|wave|aac|mp4|x-m4a|ogg|opus|flac|webm)|video\/mp4|application\/octet-stream)/i;
+
+function guessAudioMimeFromUrl(rawUrl: string): string {
+  const clean = rawUrl.split(/[?#]/)[0].toLowerCase();
+  if (clean.endsWith('.wav')) return 'audio/wav';
+  if (clean.endsWith('.m4a') || clean.endsWith('.aac')) return 'audio/mp4';
+  if (clean.endsWith('.ogg') || clean.endsWith('.opus')) return 'audio/ogg';
+  if (clean.endsWith('.flac')) return 'audio/flac';
+  if (clean.endsWith('.webm')) return 'audio/webm';
+  return 'audio/mpeg';
+}
+
+export async function fetchAudioBase64Chunk(
+  audioUrl: string,
+  opts: { start?: number; chunkSize?: number; referer?: string; userAgent?: string } = {},
+): Promise<{
+  ok: boolean;
+  status: number;
+  base64: string;
+  mimeType: string;
+  start: number;
+  end: number;
+  totalBytes: number;
+  hasMore: boolean;
+  error?: string;
+}> {
+  const validated = await validateExternalUrl(audioUrl);
+  const start = Math.max(0, Math.floor(opts.start ?? 0));
+  const chunkSize = Math.max(256 * 1024, Math.min(opts.chunkSize ?? 2 * 1024 * 1024, 3 * 1024 * 1024));
+  const reqEnd = start + chunkSize - 1;
+  const headers: Record<string, string> = {
+    'User-Agent': opts.userAgent?.trim() || DEFAULT_USER_AGENT,
+    Accept: 'audio/*,*/*;q=0.8',
+    Range: `bytes=${start}-${reqEnd}`,
+  };
+  if (opts.referer) headers.Referer = opts.referer;
+
+  const res = await callGasFetchBridge({
+    url: validated.toString(),
+    headers,
+    timeout: 25,
+    maxBytes: 12 * 1024 * 1024,
+    asBase64: true,
+  });
+
+  if (!res.ok && res.status !== 206) {
+    return {
+      ok: false,
+      status: res.status || 502,
+      base64: '',
+      mimeType: '',
+      start,
+      end: start,
+      totalBytes: 0,
+      hasMore: false,
+      error: res.error || `音声データの取得に失敗しました (HTTP ${res.status})`,
+    };
+  }
+
+  const rawMime = (res.contentType || '').split(';')[0].trim().toLowerCase();
+  const mimeType =
+    rawMime && SAFE_AUDIO_MIME_RE.test(rawMime) && rawMime !== 'application/octet-stream'
+      ? rawMime
+      : guessAudioMimeFromUrl(validated.toString());
+
+  const bufLen = res.byteLength ?? res.buffer.length;
+  let totalBytes = bufLen;
+  let actualStart = start;
+  let actualEnd = start + bufLen - 1;
+  let outBase64 = res.base64 || res.buffer.toString('base64');
+
+  if (res.status === 206 && res.contentRange) {
+    const m = res.contentRange.match(/bytes\s+(\d+)-(\d+)\/(\d+|\*)/i);
+    if (m) {
+      actualStart = Number.parseInt(m[1], 10);
+      actualEnd = Number.parseInt(m[2], 10);
+      totalBytes = m[3] === '*' ? actualEnd + 1 : Number.parseInt(m[3], 10);
+    }
+  } else {
+    const rawBuf = res.buffer.length > 0 ? res.buffer : Buffer.from(outBase64, 'base64');
+    totalBytes = rawBuf.length;
+    if (start > 0 && start < rawBuf.length) {
+      const sliced = rawBuf.subarray(start, Math.min(rawBuf.length, start + chunkSize));
+      outBase64 = sliced.toString('base64');
+      actualStart = start;
+      actualEnd = start + sliced.length - 1;
+    } else if (rawBuf.length > chunkSize) {
+      const sliced = rawBuf.subarray(0, chunkSize);
+      outBase64 = sliced.toString('base64');
+      actualStart = 0;
+      actualEnd = sliced.length - 1;
+    } else {
+      actualStart = 0;
+      actualEnd = Math.max(0, rawBuf.length - 1);
+    }
+  }
+
+  const hasMore = outBase64.length > 0 && actualEnd + 1 < totalBytes;
+  return {
+    ok: true,
+    status: 200,
+    base64: outBase64,
+    mimeType,
+    start: actualStart,
+    end: actualEnd,
+    totalBytes,
+    hasMore,
+  };
+}
 
 export async function fetchTargetPage(
   targetUrl: string,

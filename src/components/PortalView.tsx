@@ -2,7 +2,7 @@ import type { ActiveTab, SiteId } from '../types';
 
 interface PortalSiteCard {
   id: string;
-  category: 'VIDEO' | 'MANGA' | 'IMAGE' | 'NOVEL' | 'SHARE' | 'TOOL';
+  category: 'VIDEO' | 'AUDIO' | 'MANGA' | 'IMAGE' | 'NOVEL' | 'SHARE' | 'BUNSE' | 'TOOL';
   name: string;
   description: string;
   siteId?: SiteId;
@@ -43,6 +43,30 @@ const PORTAL_CARDS: PortalSiteCard[] = [
     siteId: 'xszav',
   },
   {
+    id: 'eporner',
+    category: 'VIDEO',
+    name: 'Eporner',
+    description:
+      'eporner.com の高画質・長尺・4K海外動画を検索・並べ替えして最大1080p MP4/HLSで再生・保存できます。',
+    siteId: 'eporner',
+  },
+  {
+    id: 'xhamster',
+    category: 'VIDEO',
+    name: 'xHamster',
+    description:
+      'jp.xhamster.com の素人・日本人・人気ランキングからHLS/MP4ストリームを抽出して再生・保存できます。',
+    siteId: 'xhamster',
+  },
+  {
+    id: 'rule34video',
+    category: 'VIDEO',
+    name: 'Rule34Video',
+    description:
+      'rule34video.com の2Dエロアニメ・3Dアニメ特化動画をタグ検索し、高画質MP4で再生・保存できます。',
+    siteId: 'rule34video',
+  },
+  {
     id: 'twrank',
     category: 'VIDEO',
     name: 'Twrank',
@@ -51,12 +75,36 @@ const PORTAL_CARDS: PortalSiteCard[] = [
     siteId: 'twrank',
   },
   {
+    id: 'twidouga',
+    category: 'VIDEO',
+    name: 'Twidouga',
+    description:
+      'twidouga.net のTwitter動画保存ランキング（24時間・リアルタイム・週間・月間）を予備枠として再生・保存できます。',
+    siteId: 'twidouga',
+  },
+  {
+    id: 'redgifs',
+    category: 'VIDEO',
+    name: 'RedGIFs',
+    description:
+      'redgifs.com のループショート動画を縦スワイプ連続再生・タグ検索・MP4保存できます。',
+    siteId: 'redgifs',
+  },
+  {
     id: 'stripchat',
     category: 'VIDEO',
     name: 'Stripchat',
     description:
       'stripchat.app のライブ配信一覧・カテゴリー・検索から HLS / HTML5 ストリームで視聴できます。',
     siteId: 'stripchat',
+  },
+  {
+    id: 'asmr',
+    category: 'AUDIO',
+    name: 'ASMR.one',
+    description:
+      'asmr.one のバイノーラル音声・同人ASMRを検索し、音声をBase64変換して連続・ループ・スリープタイマー再生できます。',
+    siteId: 'asmr',
   },
   {
     id: 'momonga',
@@ -75,6 +123,22 @@ const PORTAL_CARDS: PortalSiteCard[] = [
     siteId: 'hitomi',
   },
   {
+    id: 'nhentai',
+    category: 'MANGA',
+    name: 'nhentai',
+    description:
+      'nhentai.net の同人誌・商業漫画・CG集を検索・新着から開き、Base64画像リーダーで閲覧・CBZ/PDF保存できます。',
+    siteId: 'nhentai',
+  },
+  {
+    id: 'ehentai',
+    category: 'MANGA',
+    name: 'E-Hentai',
+    description:
+      'e-hentai.org のフルカラーCG集・同人誌・漫画を検索・カテゴリー絞り込みし、Base64変換で閲覧・保存できます。',
+    siteId: 'ehentai',
+  },
+  {
     id: 'nukibooks',
     category: 'MANGA',
     name: 'NukiBooks',
@@ -89,6 +153,14 @@ const PORTAL_CARDS: PortalSiteCard[] = [
     description:
       'mangaraw.co.uk の漫画（最新更新・人気ランキング・ジャンル・検索）から全ページをBase64画像として閲覧・保存できます。',
     siteId: 'mangaraw',
+  },
+  {
+    id: 'booru',
+    category: 'IMAGE',
+    name: 'Xbooru / Yande.re',
+    description:
+      'キャラ名・シチュ・フェチタグの組み合わせ検索で二次元イラストやアニメGIFを大量に探し、高解像度Base64で閲覧・保存できます。',
+    siteId: 'booru',
   },
   {
     id: 'pashalism',
@@ -113,6 +185,14 @@ const PORTAL_CARDS: PortalSiteCard[] = [
     description:
       'po-kaki-to.com の記事・検索・タグから画像をBase64変換し、動画をストリーム抽出・再生・保存できます。',
     siteId: 'pokakito',
+  },
+  {
+    id: 'longnovel',
+    category: 'NOVEL',
+    name: 'Pixiv小説 / カクヨム',
+    description:
+      '長編R18小説・連載シリーズを章ごとに読み進め、シリーズ全話を一括EPUB/TXT/HTMLで保存できます。',
+    siteId: 'longnovel',
   },
   {
     id: 'hken',
@@ -153,6 +233,14 @@ const PORTAL_CARDS: PortalSiteCard[] = [
     description:
       '画像・漫画・文章・動画をタイトル付きで投稿・共有できます（1年間保存・コメント・専用検索対応）。',
     tabTarget: 'okazu',
+  },
+  {
+    id: 'bunse',
+    category: 'BUNSE',
+    name: '匿名文セ',
+    description:
+      '登録不要・完全匿名でリアルタイムに1対1マッチングやルームでの文セ・なりきりを楽しめます。',
+    tabTarget: 'bunse',
   },
 ];
 

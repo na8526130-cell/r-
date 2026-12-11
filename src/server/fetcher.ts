@@ -106,8 +106,8 @@ async function callNodeFetchBridge(payload: BridgeRequestPayload): Promise<Bridg
   let reqBody: string | undefined =
     payload.body && reqMethod === 'POST' ? payload.body : undefined;
   const maxRedirects = Math.max(0, Math.min(payload.maxRedirects ?? 4, 8));
-  const maxBytes = Math.min(payload.maxBytes ?? 20 * 1024 * 1024, 25 * 1024 * 1024);
-  const timeoutMs = Math.min(payload.timeout ?? 15, 30) * 1000;
+  const maxBytes = Math.min(payload.maxBytes ?? 20 * 1024 * 1024, 128 * 1024 * 1024);
+  const timeoutMs = Math.min(payload.timeout ?? 15, 60) * 1000;
 
   const safeHeaders: Record<string, string> = {};
   for (const [k, v] of Object.entries(payload.headers || {})) {
@@ -319,7 +319,11 @@ function ensureBridgeDaemon(): Promise<BridgeDaemonState> {
 }
 
 async function callPythonBridge(payload: BridgeRequestPayload): Promise<BridgeBinaryResult> {
-  if (pythonBridgeUnavailable) {
+  if (
+    pythonBridgeUnavailable ||
+    process.env.VERCEL ||
+    process.env.DISABLE_PYTHON_BRIDGE === '1'
+  ) {
     return callNodeFetchBridge(payload);
   }
 
@@ -386,6 +390,32 @@ export async function bridgeFetchBinary(
   });
 }
 
+export async function fetchDecompressedBinary(
+  targetUrl: string,
+  headers: Record<string, string>,
+  options: { timeoutSec?: number; maxBytes?: number } = {},
+): Promise<BridgeBinaryResult> {
+  const validated = await validateExternalUrl(targetUrl);
+  const res = await callNodeFetchBridge({
+    url: validated.toString(),
+    headers: {
+      'Accept-Encoding': 'gzip, deflate, br',
+      ...headers,
+    },
+    timeout: options.timeoutSec ?? 25,
+    maxBytes: options.maxBytes ?? 96 * 1024 * 1024,
+  });
+  if (res.status >= 500 || res.status === 0) {
+    return callPythonBridge({
+      url: validated.toString(),
+      headers,
+      timeout: options.timeoutSec ?? 20,
+      maxBytes: Math.min(options.maxBytes ?? 20 * 1024 * 1024, 24 * 1024 * 1024),
+    });
+  }
+  return res;
+}
+
 export async function fetchImageAsBase64(
   imageUrl: string,
   referer = 'https://njavtv.com/',
@@ -421,22 +451,31 @@ export async function fetchImageAsBase64(
         // ignore URL parse error; bridgeFetchBinary validates below
       }
 
-      const headers: Record<string, string> = {
-        'User-Agent': hostUa,
-        Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
-        'Accept-Language': 'ja,en-US;q=0.9,en;q=0.8',
+      const buildHdrs = (ck: string) => {
+        const h: Record<string, string> = {
+          'User-Agent': hostUa,
+          Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+          'Accept-Language': 'ja,en-US;q=0.9,en;q=0.8',
+        };
+        if (referer) h.Referer = referer;
+        if (ck) h.Cookie = ck;
+        return h;
       };
-      if (referer) {
-        headers.Referer = referer;
-      }
-      if (hostCookie) {
-        headers.Cookie = hostCookie;
-      }
 
-      const res = await bridgeFetchBinary(imageUrl, headers, {
+      let res = await bridgeFetchBinary(imageUrl, buildHdrs(hostCookie), {
         timeoutSec: 10,
         maxBytes,
       });
+
+      if (res.status >= 500) {
+        const validatedImg = await validateExternalUrl(imageUrl);
+        res = await callNodeFetchBridge({
+          url: validatedImg.toString(),
+          headers: buildHdrs(hostCookie),
+          timeout: 10,
+          maxBytes,
+        });
+      }
 
       if (!res.ok || res.buffer.length === 0) {
         return cached?.value ?? '';
@@ -576,9 +615,157 @@ export const DEFAULT_ALLOWED_SITE_HOSTS = [
   'movie.po-kaki-to.com',
   'movie2.po-kaki-to.com',
   'f2-movie.po-kaki-to.com',
+  'api.asmr-200.com',
+  'api.asmr.one',
+  'asmr-200.com',
+  'asmr.one',
+  'raw.kiko-play-niptan.one',
+  'kiko-play-niptan.one',
+  'dlsite.jp',
+  'img.dlsite.jp',
+  'rule34video.com',
+  'www.rule34video.com',
+  'eporner.com',
+  'www.eporner.com',
+  'gvideo.eporner.com',
+  'imggen.eporner.com',
+  'jp.xhamster.com',
+  'xhamster.com',
+  'www.xhamster.com',
+  'xhcdn.com',
+  'twidouga.net',
+  'www.twidouga.net',
+  'video.twimg.com',
+  'pbs.twimg.com',
+  'api.redgifs.com',
+  'redgifs.com',
+  'www.redgifs.com',
+  'media.redgifs.com',
+  'xbooru.com',
+  'img.xbooru.com',
+  'yande.re',
+  'files.yande.re',
+  'assets.yande.re',
+  'nhentai.net',
+  'i.nhentai.net',
+  't.nhentai.net',
+  'e-hentai.org',
+  'ehgt.org',
+  'hath.network',
+  'www.pixiv.net',
+  'pixiv.net',
+  'i.pximg.net',
+  'kakuyomu.jp',
+  'www.kakuyomu.jp',
+  'api.syosetu.com',
 ];
 
 export const ALL_ALLOWED_SITE_HOSTS = DEFAULT_ALLOWED_SITE_HOSTS;
+
+const SAFE_AUDIO_MIME_RE = /^(audio\/(mpeg|mp3|wav|x-wav|wave|aac|mp4|x-m4a|ogg|opus|flac|webm)|video\/mp4|application\/octet-stream)/i;
+
+function guessAudioMimeFromUrl(rawUrl: string): string {
+  const clean = rawUrl.split(/[?#]/)[0].toLowerCase();
+  if (clean.endsWith('.wav')) return 'audio/wav';
+  if (clean.endsWith('.m4a') || clean.endsWith('.aac')) return 'audio/mp4';
+  if (clean.endsWith('.ogg') || clean.endsWith('.opus')) return 'audio/ogg';
+  if (clean.endsWith('.flac')) return 'audio/flac';
+  if (clean.endsWith('.webm')) return 'audio/webm';
+  return 'audio/mpeg';
+}
+
+export async function fetchAudioBase64Chunk(
+  audioUrl: string,
+  opts: { start?: number; chunkSize?: number; referer?: string; userAgent?: string } = {},
+): Promise<{
+  ok: boolean;
+  status: number;
+  base64: string;
+  mimeType: string;
+  start: number;
+  end: number;
+  totalBytes: number;
+  hasMore: boolean;
+  error?: string;
+}> {
+  const validated = await validateExternalUrl(audioUrl);
+  const start = Math.max(0, Math.floor(opts.start ?? 0));
+  const chunkSize = Math.max(256 * 1024, Math.min(opts.chunkSize ?? 2 * 1024 * 1024, 3 * 1024 * 1024));
+  const reqEnd = start + chunkSize - 1;
+  const headers: Record<string, string> = {
+    'User-Agent': opts.userAgent?.trim() || DEFAULT_USER_AGENT,
+    Accept: 'audio/*,*/*;q=0.8',
+    Range: `bytes=${start}-${reqEnd}`,
+  };
+  if (opts.referer) headers.Referer = opts.referer;
+
+  const res = await callNodeFetchBridge({
+    url: validated.toString(),
+    headers,
+    timeout: 25,
+    maxBytes: 16 * 1024 * 1024,
+  });
+
+  if (!res.ok && res.status !== 206) {
+    return {
+      ok: false,
+      status: res.status || 502,
+      base64: '',
+      mimeType: '',
+      start,
+      end: start,
+      totalBytes: 0,
+      hasMore: false,
+      error: res.error || `音声データの取得に失敗しました (HTTP ${res.status})`,
+    };
+  }
+
+  const rawMime = (res.contentType || '').split(';')[0].trim().toLowerCase();
+  const mimeType =
+    rawMime && SAFE_AUDIO_MIME_RE.test(rawMime) && rawMime !== 'application/octet-stream'
+      ? rawMime
+      : guessAudioMimeFromUrl(validated.toString());
+
+  let totalBytes = res.buffer.length;
+  let actualStart = start;
+  let actualEnd = start + res.buffer.length - 1;
+  let outBuf = res.buffer;
+
+  if (res.status === 206 && res.contentRange) {
+    const m = res.contentRange.match(/bytes\s+(\d+)-(\d+)\/(\d+|\*)/i);
+    if (m) {
+      actualStart = Number.parseInt(m[1], 10);
+      actualEnd = Number.parseInt(m[2], 10);
+      totalBytes = m[3] === '*' ? actualEnd + 1 : Number.parseInt(m[3], 10);
+    }
+  } else {
+    // Upstream ignored Range and returned 200 full body
+    actualStart = start;
+    if (start > 0 && start < res.buffer.length) {
+      outBuf = res.buffer.subarray(start, Math.min(res.buffer.length, start + chunkSize));
+      actualEnd = start + outBuf.length - 1;
+    } else if (res.buffer.length > chunkSize) {
+      outBuf = res.buffer.subarray(0, chunkSize);
+      actualEnd = outBuf.length - 1;
+    } else {
+      actualStart = 0;
+      actualEnd = Math.max(0, res.buffer.length - 1);
+    }
+    totalBytes = res.buffer.length;
+  }
+
+  const hasMore = outBuf.length > 0 && actualEnd + 1 < totalBytes;
+  return {
+    ok: true,
+    status: 200,
+    base64: outBuf.toString('base64'),
+    mimeType,
+    start: actualStart,
+    end: actualEnd,
+    totalBytes,
+    hasMore,
+  };
+}
 
 export async function fetchTargetPage(
   targetUrl: string,
