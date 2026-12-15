@@ -268,7 +268,7 @@ export function MangaReader({
       if (!added || processingQueueRef.current) return;
 
       const sessionId = activeSessionIdRef.current;
-      const referer = manga.referer || 'https://momon-ga.com/';
+      const referer = manga.referer || 'https://momon-ga.la/';
       processingQueueRef.current = true;
       setLoadingRemaining(true);
 
@@ -390,7 +390,7 @@ export function MangaReader({
         const batch = remainingUrls.slice(i, i + BATCH_SIZE);
         let validImages: Array<{ url: string; base64: string }> = [];
         try {
-          validImages = await fetchPagesBatch(batch, manga.referer || 'https://momon-ga.com/');
+          validImages = await fetchPagesBatch(batch, manga.referer || 'https://momon-ga.la/');
         } catch {
           validImages = [];
         }
@@ -500,7 +500,7 @@ export function MangaReader({
       try {
         const validImages = await fetchPagesBatch(
           [pageUrl],
-          manga?.referer || 'https://momon-ga.com/',
+          manga?.referer || 'https://momon-ga.la/',
         );
         const found = validImages[0];
         if (found) {
@@ -539,7 +539,7 @@ export function MangaReader({
     try {
       const currentMap: Record<string, string> = { ...pageImagesRef.current };
       const missing = manga.pageUrls.filter((u) => !currentMap[u]);
-      const referer = manga.referer || 'https://momon-ga.com/';
+      const referer = manga.referer || 'https://momon-ga.la/';
 
       if (missing.length > 0) {
         const totalAll = manga.pageUrls.length;
@@ -632,7 +632,7 @@ export function MangaReader({
     if (!b64 && useDirectCdnImages) {
       b64 = await fetchCdnPageAsDataUrl(
         url,
-        manga.referer || 'https://momon-ga.com/',
+        manga.referer || 'https://momon-ga.la/',
         retryCounts[url] ?? 0,
       );
       if (b64) {
@@ -727,7 +727,7 @@ export function MangaReader({
   ).length;
   const activeSingleUrl = manga.pageUrls[currentPageIndex] ?? '';
   const imageFormatDisabled = exportFormat === 'pdf';
-  const mangaReferer = manga.referer || 'https://momon-ga.com/';
+  const mangaReferer = manga.referer || 'https://momon-ga.la/';
   const getDisplaySrc = (pageUrl: string): string => {
     if (pageImages[pageUrl]) return pageImages[pageUrl];
     if (!useDirectCdnImages) return '';

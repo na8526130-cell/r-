@@ -8,11 +8,14 @@ import type {
   MangaCardItem,
   MangaDetail,
   PaginationInfo,
+  PixivIllustDetail,
+  PixivIllustItem,
   RedgifItem,
   VideoCardItem,
 } from '../types.ts';
 import {
   extractEpornerVidHashFromHtml,
+  extractPixivIdsFromYandereJson,
   parseAsmrTracksJson,
   parseAsmrWorksJson,
   parseEhentaiGalleryFromHtml,
@@ -25,8 +28,13 @@ import {
   parseKakuyomuWorkDetailFromHtml,
   parseNhentaiDetailJson,
   parseNhentaiListJson,
+  parsePixivAjaxPagesJson,
+  parsePixivArtworksSearchJson,
   parsePixivNovelDetailJson,
   parsePixivNovelSearchJson,
+  parsePixivRankingJson,
+  parsePixivTouchIllustDetailsJson,
+  parsePixivUserIllustsJson,
   parseRedgifsListJson,
   parseRule34VideoDetailFromHtml,
   parseRule34VideoListFromHtml,
@@ -631,7 +639,15 @@ export async function fetchBooruList(
     };
   }
   try {
-    const rawJson = JSON.parse(getResponseText(res));
+    const bodyText = getResponseText(res).trim();
+    if (!bodyText) {
+      return {
+        ok: true,
+        posts: [],
+        pagination: { currentPage: page, hasPrev: page > 1, hasNext: false },
+      };
+    }
+    const rawJson = JSON.parse(bodyText);
     const parsed =
       source === 'yandere'
         ? parseYandereListJson(rawJson, page)
@@ -796,7 +812,33 @@ export async function fetchEhentaiDetail(
     return { ok: false, error: pageRes.error || 'E-Hentai ギャラリー取得に失敗しました' };
   }
   const gallery = parseEhentaiGalleryFromHtml(pageRes.html, pageRes.finalUrl || galleryUrl);
-  const firstSlice = gallery.readerPageUrls.slice(0, 8);
+  const allReaderUrls = [...gallery.readerPageUrls];
+  const seenReader = new Set(allReaderUrls);
+
+  if (gallery.extraGalleryPageUrls.length > 0) {
+    const extraPages = await Promise.all(
+      gallery.extraGalleryPageUrls.map((pUrl) =>
+        deps.fetchTargetPage(pUrl, {
+          flareSolverrUrl: opts.flareSolverrUrl,
+          cookie: opts.cookie ? `${opts.cookie}; nw=1` : 'nw=1',
+          userAgent: opts.userAgent,
+          allowedHosts: ['e-hentai.org'],
+        }),
+      ),
+    );
+    for (const ep of extraPages) {
+      if (!ep.ok) continue;
+      const parsedEp = parseEhentaiGalleryFromHtml(ep.html, ep.finalUrl || galleryUrl);
+      for (const sUrl of parsedEp.readerPageUrls) {
+        if (!seenReader.has(sUrl)) {
+          seenReader.add(sUrl);
+          allReaderUrls.push(sUrl);
+        }
+      }
+    }
+  }
+
+  const firstSlice = allReaderUrls.slice(0, 8);
   const resolvedPairs = await Promise.all(
     firstSlice.map(async (sUrl) => {
       const imgUrl = await resolveEhentaiReaderPageToImageUrl(deps, sUrl, opts.userAgent);
@@ -813,7 +855,7 @@ export async function fetchEhentaiDetail(
       url: pageRes.finalUrl || galleryUrl,
       artist: gallery.artist,
       tags: gallery.tags,
-      pageUrls: gallery.readerPageUrls,
+      pageUrls: allReaderUrls,
       initialImages: resolvedPairs.filter((p) => Boolean(p.base64)),
       referer: 'https://e-hentai.org/',
     },
@@ -985,3 +1027,272 @@ export async function fetchLongNovelDetail(
     },
   };
 }
+
+// =========================================================================
+// 11. Pixiv R-18 イラスト・漫画 (Base64対応)
+// =========================================================================
+
+function buildPixivRequestHeaders(ua: string, referer: string, cookie?: string): Record<string, string> {
+  const hdrs: Record<string, string> = {
+    'User-Agent': ua,
+    Accept: 'application/json',
+    'Accept-Language': 'ja,en-US;q=0.9,en;q=0.8',
+    Referer: referer,
+  };
+  const trimmed = (cookie || '').trim();
+  if (trimmed) {
+    hdrs.Cookie = trimmed.includes('=') ? trimmed : `PHPSESSID=${trimmed}`;
+  }
+  return hdrs;
+}
+
+export async function fetchPixivList(
+  deps: ExtraSiteDeps,
+  opts: {
+    mode?: string;
+    q?: string;
+    order?: string;
+    restrict?: string;
+    type?: string;
+    rankMode?: string;
+    userId?: string;
+    page?: number;
+    ua?: string;
+    cookie?: string;
+  },
+): Promise<{
+  ok: boolean;
+  items: PixivIllustItem[];
+  pagination: PaginationInfo;
+  hasCookie: boolean;
+  error?: string;
+}> {
+  const mode = (opts.mode || 'pickup').trim().toLowerCase();
+  const page = Math.max(1, opts.page ?? 1);
+  const ua = opts.ua?.trim() || deps.defaultUserAgent;
+  const hasCookie = Boolean((opts.cookie || '').trim());
+
+  if (mode === 'ranking') {
+    const rankMode = (opts.rankMode || 'daily_r18').trim();
+    const url = `https://www.pixiv.net/ranking.php?mode=${encodeURIComponent(rankMode)}&content=illust&p=${page}&format=json`;
+    const res = await deps.fetchBinary(
+      url,
+      buildPixivRequestHeaders(ua, 'https://www.pixiv.net/ranking.php?mode=daily_r18', opts.cookie),
+      { timeoutSec: 15, maxBytes: 4 * 1024 * 1024 },
+    );
+    if (!res.ok) {
+      const hint =
+        !hasCookie && (res.status === 403 || res.status === 401 || res.status === 400)
+          ? 'Pixiv R-18ランキングの閲覧にはPHPSESSID設定が必要です（「R-18ピックアップ」や「作品ID/URL直接表示」はログイン不要で利用できます）'
+          : res.error || `Pixivランキング HTTP ${res.status}`;
+      return {
+        ok: false,
+        items: [],
+        pagination: { currentPage: page, hasPrev: page > 1, hasNext: false },
+        hasCookie,
+        error: hint,
+      };
+    }
+    try {
+      const parsed = parsePixivRankingJson(JSON.parse(getResponseText(res)), page, rankMode);
+      const items = await deps.attachBase64Thumbnails(parsed.items, 12, 'https://www.pixiv.net/');
+      return { ok: true, items, pagination: parsed.pagination, hasCookie };
+    } catch {
+      return {
+        ok: false,
+        items: [],
+        pagination: { currentPage: page, hasPrev: page > 1, hasNext: false },
+        hasCookie,
+        error: 'Pixivランキング JSON の解析に失敗しました',
+      };
+    }
+  }
+
+  if (mode === 'user') {
+    const uid = (opts.userId || '').trim();
+    if (!uid || !/^\d{1,20}$/.test(uid)) {
+      return {
+        ok: false,
+        items: [],
+        pagination: { currentPage: 1, hasPrev: false, hasNext: false },
+        hasCookie,
+        error: '有効なPixivユーザーIDを指定してください',
+      };
+    }
+    const url = `https://www.pixiv.net/touch/ajax/user/illusts?id=${encodeURIComponent(uid)}&type=all&p=${page}`;
+    const res = await deps.fetchBinary(
+      url,
+      buildPixivRequestHeaders(ua, `https://www.pixiv.net/users/${uid}`, opts.cookie),
+      { timeoutSec: 15, maxBytes: 4 * 1024 * 1024 },
+    );
+    if (!res.ok) {
+      return {
+        ok: false,
+        items: [],
+        pagination: { currentPage: page, hasPrev: page > 1, hasNext: false },
+        hasCookie,
+        error: res.error || `Pixivユーザー作品 HTTP ${res.status}`,
+      };
+    }
+    try {
+      const parsed = parsePixivUserIllustsJson(JSON.parse(getResponseText(res)), page);
+      const items = await deps.attachBase64Thumbnails(parsed.items, 12, 'https://www.pixiv.net/');
+      return { ok: true, items, pagination: parsed.pagination, hasCookie };
+    } catch {
+      return {
+        ok: false,
+        items: [],
+        pagination: { currentPage: page, hasPrev: page > 1, hasNext: false },
+        hasCookie,
+        error: 'Pixivユーザー作品 JSON の解析に失敗しました',
+      };
+    }
+  }
+
+  if (mode === 'pickup' && !hasCookie) {
+    const rawQ = (opts.q || '').trim();
+    const asciiTags = /^[A-Za-z0-9_:\-\s]+$/.test(rawQ)
+      ? rawQ.split(/\s+/).filter(Boolean).slice(0, 3)
+      : [];
+    const yTags = ['rating:explicit', ...asciiTags].join(' ');
+    const yRes = await deps.fetchBinary(
+      `https://yande.re/post.json?limit=100&page=${page}&tags=${encodeURIComponent(yTags)}`,
+      {
+        'User-Agent': ua,
+        Accept: 'application/json',
+        Referer: 'https://yande.re/',
+      },
+      { timeoutSec: 15, maxBytes: 4 * 1024 * 1024 },
+    );
+    if (yRes.ok) {
+      try {
+        const yJson = JSON.parse(getResponseText(yRes));
+        const pixivIds = extractPixivIdsFromYandereJson(yJson).slice(0, 14);
+        if (pixivIds.length > 0) {
+          const detailResults = await Promise.all(
+            pixivIds.map(async (pid) => {
+              const dRes = await deps.fetchBinary(
+                `https://www.pixiv.net/touch/ajax/illust/details?illust_id=${pid}`,
+                buildPixivRequestHeaders(ua, `https://www.pixiv.net/artworks/${pid}`, opts.cookie),
+                { timeoutSec: 10, maxBytes: 1024 * 1024 },
+              );
+              if (!dRes.ok) return null;
+              try {
+                const parsedDetail = parsePixivTouchIllustDetailsJson(
+                  JSON.parse(getResponseText(dRes)),
+                  pid,
+                );
+                return parsedDetail?.item ?? null;
+              } catch {
+                return null;
+              }
+            }),
+          );
+          const validItems = detailResults.filter((it): it is PixivIllustItem => Boolean(it));
+          const r18Only = validItems.filter((it) => it.xRestrict >= 1);
+          const picked = r18Only.length > 0 ? r18Only : validItems;
+          if (picked.length > 0) {
+            const items = await deps.attachBase64Thumbnails(picked, 12, 'https://www.pixiv.net/');
+            return {
+              ok: true,
+              items,
+              pagination: { currentPage: page, hasPrev: page > 1, hasNext: true },
+              hasCookie,
+            };
+          }
+        }
+      } catch {
+        // fall through to Pixiv search
+      }
+    }
+  }
+
+  // Search mode (also fallback when pickup has no match or when PHPSESSID is set)
+  const q = (opts.q || '').trim() || 'R-18';
+  const order = opts.order === 'popular_d' ? 'popular_d' : 'date_d';
+  const restrict =
+    opts.restrict === 'all' || opts.restrict === 'safe' || opts.restrict === 'r18'
+      ? opts.restrict
+      : 'r18';
+  const type = opts.type === 'illust' || opts.type === 'manga' ? opts.type : 'all';
+  const searchUrl = `https://www.pixiv.net/ajax/search/artworks/${encodeURIComponent(q)}?word=${encodeURIComponent(q)}&order=${order}&mode=${restrict}&p=${page}&s_mode=s_tag&type=${type}&lang=ja`;
+
+  const res = await deps.fetchBinary(
+    searchUrl,
+    buildPixivRequestHeaders(ua, 'https://www.pixiv.net/', opts.cookie),
+    { timeoutSec: 15, maxBytes: 4 * 1024 * 1024 },
+  );
+  if (!res.ok) {
+    return {
+      ok: false,
+      items: [],
+      pagination: { currentPage: page, hasPrev: page > 1, hasNext: false },
+      hasCookie,
+      error: res.error || `Pixiv検索 HTTP ${res.status}`,
+    };
+  }
+  try {
+    const parsed = parsePixivArtworksSearchJson(JSON.parse(getResponseText(res)), page);
+    const items = await deps.attachBase64Thumbnails(parsed.items, 12, 'https://www.pixiv.net/');
+    return { ok: true, items, pagination: parsed.pagination, hasCookie };
+  } catch {
+    return {
+      ok: false,
+      items: [],
+      pagination: { currentPage: page, hasPrev: page > 1, hasNext: false },
+      hasCookie,
+      error: 'Pixiv検索 JSON の解析に失敗しました',
+    };
+  }
+}
+
+export async function fetchPixivDetail(
+  deps: ExtraSiteDeps,
+  opts: { idOrUrl: string; ua?: string; cookie?: string },
+): Promise<{ ok: boolean; detail?: PixivIllustDetail; error?: string }> {
+  const m = (opts.idOrUrl || '').trim().match(/(\d{3,15})/);
+  const id = m?.[1] || '';
+  if (!id) {
+    return { ok: false, error: '有効な Pixiv 作品ID または URL を指定してください' };
+  }
+  const ua = opts.ua?.trim() || deps.defaultUserAgent;
+
+  const res = await deps.fetchBinary(
+    `https://www.pixiv.net/touch/ajax/illust/details?illust_id=${id}`,
+    buildPixivRequestHeaders(ua, `https://www.pixiv.net/artworks/${id}`, opts.cookie),
+    { timeoutSec: 15, maxBytes: 2 * 1024 * 1024 },
+  );
+  if (!res.ok) {
+    return { ok: false, error: res.error || `Pixiv作品詳細 HTTP ${res.status}` };
+  }
+  try {
+    const parsed = parsePixivTouchIllustDetailsJson(JSON.parse(getResponseText(res)), id);
+    if (!parsed) {
+      return { ok: false, error: 'Pixiv作品が見つからないか非公開です' };
+    }
+    const detail = parsed.detail;
+    if ((opts.cookie || '').trim() && detail.pageCount > 1) {
+      const pRes = await deps.fetchBinary(
+        `https://www.pixiv.net/ajax/illust/${id}/pages?lang=ja`,
+        buildPixivRequestHeaders(ua, `https://www.pixiv.net/artworks/${id}`, opts.cookie),
+        { timeoutSec: 12, maxBytes: 2 * 1024 * 1024 },
+      );
+      if (pRes.ok) {
+        try {
+          const pages = parsePixivAjaxPagesJson(JSON.parse(getResponseText(pRes)));
+          if (pages.length > 0) detail.pages = pages;
+        } catch {
+          // keep touch pages
+        }
+      }
+    }
+    const firstUrl = detail.pages[0]?.regularUrl || detail.pages[0]?.originalUrl || '';
+    if (firstUrl) {
+      detail.initialBase64 = await deps.fetchImageAsBase64(firstUrl, `https://www.pixiv.net/artworks/${id}`);
+    }
+    return { ok: true, detail };
+  } catch {
+    return { ok: false, error: 'Pixiv作品詳細 JSON の解析に失敗しました' };
+  }
+}
+

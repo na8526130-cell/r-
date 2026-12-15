@@ -60,7 +60,7 @@ function tripQuotaCooldown(): void {
 
 let cachedFlareSolverrUrlProp: string | null = null;
 
-function getScriptProperty(name: string): string {
+export function getScriptProperty(name: string): string {
   if (name === 'FLARESOLVERR_URL' && cachedFlareSolverrUrlProp !== null) {
     return cachedFlareSolverrUrlProp;
   }
@@ -842,7 +842,7 @@ export async function attachBase64Thumbnails<T extends { thumbnail: string }>(
 
 export async function fetchImagesAsBase64Batch(
   urls: string[],
-  referer = 'https://momon-ga.com/',
+  referer = 'https://momon-ga.la/',
   concurrency = 16,
   maxTotalChars = 3_200_000,
 ): Promise<Array<{ url: string; base64: string }>> {
@@ -905,8 +905,15 @@ export const DEFAULT_ALLOWED_SITE_HOSTS = [
   'www.min-h.com',
   'twrank.net',
   'www.twrank.net',
+  'momon-ga.la',
+  'www.momon-ga.la',
   'momon-ga.com',
   'www.momon-ga.com',
+  'momon-ga.me',
+  'momonga-km.com',
+  'www.momonga-km.com',
+  'doujin-assets.dmm.co.jp',
+  'pics.dmm.co.jp',
   'nukibooks.com',
   'www.nukibooks.com',
   'gazou.nukibooks.com',
@@ -971,6 +978,7 @@ export const DEFAULT_ALLOWED_SITE_HOSTS = [
   'www.pixiv.net',
   'pixiv.net',
   'i.pximg.net',
+  's.pximg.net',
   'kakuyomu.jp',
   'www.kakuyomu.jp',
   'api.syosetu.com',

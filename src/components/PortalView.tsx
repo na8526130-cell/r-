@@ -111,7 +111,7 @@ const PORTAL_CARDS: PortalSiteCard[] = [
     category: 'MANGA',
     name: 'momon-ga',
     description:
-      'momon-ga.com の漫画・同人誌（作家別・人気・検索）をサーバー経由のBase64画像で安全に閲覧できます。',
+      'momon-ga.la の漫画・同人誌（新着・同人誌・商業誌・人気・検索）をサーバー経由のBase64画像で安全に閲覧できます。',
     siteId: 'momonga',
   },
   {
@@ -161,6 +161,14 @@ const PORTAL_CARDS: PortalSiteCard[] = [
     description:
       'キャラ名・シチュ・フェチタグの組み合わせ検索で二次元イラストやアニメGIFを大量に探し、高解像度Base64で閲覧・保存できます。',
     siteId: 'booru',
+  },
+  {
+    id: 'pixiv',
+    category: 'IMAGE',
+    name: 'Pixiv R-18',
+    description:
+      'PixivのR-18イラスト・漫画投稿をピックアップ・タグ検索・作品ID直リンク・ランキングから全ページBase64で閲覧・保存できます。',
+    siteId: 'pixiv',
   },
   {
     id: 'pashalism',

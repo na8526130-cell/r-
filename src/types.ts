@@ -206,6 +206,7 @@ export type SiteId =
   | 'eropuru'
   | 'pokakito'
   | 'booru'
+  | 'pixiv'
   | 'hken'
   | 'minh'
   | 'longnovel'
@@ -306,6 +307,48 @@ export interface LongNovelDetail {
   chapterOrder: number;
   chapters: LongNovelChapter[];
   paragraphs: string[];
+}
+
+export interface PixivIllustItem {
+  id: string;
+  title: string;
+  userId: string;
+  userName: string;
+  thumbnail: string;
+  tags: string[];
+  xRestrict: number;
+  pageCount: number;
+  width: number;
+  height: number;
+  illustType: number;
+  bookmarkCount?: number;
+  aiType?: number;
+  url: string;
+}
+
+export interface PixivIllustPage {
+  page: number;
+  regularUrl: string;
+  originalUrl: string;
+  thumbUrl: string;
+}
+
+export interface PixivIllustDetail {
+  id: string;
+  title: string;
+  caption: string;
+  userId: string;
+  userName: string;
+  xRestrict: number;
+  pageCount: number;
+  width: number;
+  height: number;
+  tags: string[];
+  bookmarkCount: number;
+  likeCount: number;
+  url: string;
+  pages: PixivIllustPage[];
+  initialBase64?: string;
 }
 
 export type ActiveTab =

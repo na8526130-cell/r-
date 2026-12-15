@@ -38,6 +38,8 @@ import {
   fetchLongNovelList,
   fetchNhentaiDetail,
   fetchNhentaiList,
+  fetchPixivDetail,
+  fetchPixivList,
   fetchRedgifsList,
   fetchRule34VideoList,
   fetchTwidougaList,
@@ -1523,39 +1525,40 @@ export function createApiApp(): express.Express {
     }
   });
 
-  // 4. momon-ga
+  // 4. momon-ga (momon-ga.la)
   app.get('/api/sites/momon-ga/list', async (req: Request, res: Response) => {
     try {
-      const category = String(req.query.category ?? 'chin').trim();
+      const category = String(req.query.category ?? 'latest').trim();
       const q = String(req.query.q ?? '').trim();
       const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
       const cdnMode = isCdnModeRequest(req);
 
-      let basePath = '/cartoonist/chin/';
+      let basePath = '/';
       if (category === 'fanzine') basePath = '/fanzine/';
       else if (category === 'magazine') basePath = '/magazine/';
       else if (category === 'trend') basePath = '/trend/';
       else if (category === 'popularity') basePath = '/popularity/';
       else if (category === 'rated') basePath = '/rated/';
+      else if (category === 'chin') basePath = '/cartoonist/chin/';
 
       let targetUrl: string;
       if (q) {
-        const u = new URL('https://momon-ga.com/');
+        const u = new URL('https://momon-ga.la/');
         u.searchParams.set('s', q);
         if (page > 1) u.searchParams.set('paged', String(page));
         targetUrl = u.toString();
       } else {
         targetUrl =
           page > 1
-            ? `https://momon-ga.com${basePath}page/${page}/`
-            : `https://momon-ga.com${basePath}`;
+            ? `https://momon-ga.la${basePath}page/${page}/`
+            : `https://momon-ga.la${basePath}`;
       }
 
       await respondWithSiteCache(
         req,
         res,
         {
-          cacheKey: `momonga:list:cat=${category}:q=${q}:p${page}${cdnMode ? ':cdn=1' : ''}`,
+          cacheKey: `momonga:la:list:cat=${category}:q=${q}:p${page}${cdnMode ? ':cdn=1' : ''}`,
           ttlMs: 5 * 60 * 1000,
           staleGraceMs: 30 * 60 * 1000,
           defaultError: 'momon-ga の取得に失敗しました',
@@ -1564,7 +1567,14 @@ export function createApiApp(): express.Express {
           const opts = readFetcherOptions(req);
           const result = await fetchTargetPage(targetUrl, {
             ...opts,
-            allowedHosts: ['momon-ga.com', 'www.momon-ga.com'],
+            allowedHosts: [
+              'momon-ga.la',
+              'www.momon-ga.la',
+              'momonga-km.com',
+              'www.momonga-km.com',
+              'momon-ga.com',
+              'www.momon-ga.com',
+            ],
           });
 
           if (!result.ok) {
@@ -1581,7 +1591,7 @@ export function createApiApp(): express.Express {
           }
 
           const parsed = parseMomongaListFromHtml(result.html, page);
-          const items = await attachBase64Thumbnails(parsed.items, 8, 'https://momon-ga.com/');
+          const items = await attachBase64Thumbnails(parsed.items, 8, 'https://momon-ga.la/');
           return {
             ok: true,
             skipCache: items.length === 0 && !q,
@@ -1605,7 +1615,10 @@ export function createApiApp(): express.Express {
     try {
       const rawUrl = String(req.query.url ?? '')
         .trim()
-        .replace(/^http:\/\/((?:[a-z0-9-]+\.)*momon-ga\.(?:com|me)(?:\/|$))/i, 'https://$1')
+        .replace(
+          /^http:\/\/((?:[a-z0-9-]+\.)*(?:momon-ga\.(?:la|com|me)|momonga-km\.com)(?:\/|$))/i,
+          'https://$1',
+        )
         .replace(/^http:\/\//i, 'https://');
       const cdnMode = isCdnModeRequest(req);
       if (!rawUrl) {
@@ -1614,7 +1627,14 @@ export function createApiApp(): express.Express {
       }
 
       const validated = await validateExternalUrl(rawUrl, {
-        allowedHosts: ['momon-ga.com', 'www.momon-ga.com'],
+        allowedHosts: [
+          'momon-ga.la',
+          'www.momon-ga.la',
+          'momonga-km.com',
+          'www.momonga-km.com',
+          'momon-ga.com',
+          'www.momon-ga.com',
+        ],
         requireHttps: true,
       });
 
@@ -1622,7 +1642,7 @@ export function createApiApp(): express.Express {
         req,
         res,
         {
-          cacheKey: `momonga:detail:${validated.toString()}${cdnMode ? ':cdn=1' : ''}`,
+          cacheKey: `momonga:la:detail:${validated.toString()}${cdnMode ? ':cdn=1' : ''}`,
           ttlMs: 15 * 60 * 1000,
           staleGraceMs: 60 * 60 * 1000,
           defaultError: '漫画ページの解析に失敗しました',
@@ -1631,7 +1651,14 @@ export function createApiApp(): express.Express {
           const opts = readFetcherOptions(req);
           const result = await fetchTargetPage(validated.toString(), {
             ...opts,
-            allowedHosts: ['momon-ga.com', 'www.momon-ga.com'],
+            allowedHosts: [
+              'momon-ga.la',
+              'www.momon-ga.la',
+              'momonga-km.com',
+              'www.momonga-km.com',
+              'momon-ga.com',
+              'www.momon-ga.com',
+            ],
           });
 
           if (!result.ok) {
@@ -1648,11 +1675,19 @@ export function createApiApp(): express.Express {
           }
 
           const detail = parseMomongaDetailFromHtml(result.html, result.finalUrl);
+          const hostLc = validated.hostname.toLowerCase();
+          const siteReferer =
+            detail.referer ||
+            (hostLc.includes('momonga-km.com')
+              ? 'https://momonga-km.com/'
+              : hostLc.includes('momon-ga.com')
+                ? 'https://momon-ga.com/'
+                : 'https://momon-ga.la/');
           const initialImages = cdnMode
             ? []
             : await fetchImagesAsBase64Batch(
                 detail.pageUrls.slice(0, 18),
-                'https://momon-ga.com/',
+                siteReferer,
                 8,
               );
 
@@ -1663,7 +1698,7 @@ export function createApiApp(): express.Express {
               ok: true,
               manga: {
                 ...detail,
-                referer: 'https://momon-ga.com/',
+                referer: siteReferer,
                 initialImages,
               },
             },
@@ -3761,16 +3796,140 @@ export function createApiApp(): express.Express {
     }
   });
 
+  // 25. Pixiv R-18 イラスト・漫画 (Base64)
+  app.get('/api/sites/pixiv/list', async (req: Request, res: Response) => {
+    try {
+      const mode = String(req.query.mode ?? 'pickup').trim().toLowerCase();
+      const q = String(req.query.q ?? '').trim();
+      const order = String(req.query.order ?? 'date_d').trim();
+      const restrict = String(req.query.restrict ?? 'r18').trim();
+      const type = String(req.query.type ?? 'all').trim();
+      const rankMode = String(req.query.rankMode ?? 'daily_r18').trim();
+      const userId = String(req.query.userId ?? '').trim();
+      const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+      const ua = req.header('x-custom-ua') || DEFAULT_USER_AGENT;
+      const rawCookie = (req.header('x-pixiv-cookie') || process.env.PIXIV_PHPSESSID || '')
+        .replace(/[\r\n]+/g, ' ')
+        .trim()
+        .slice(0, 1024);
+      const cookieKey = rawCookie ? crypto.createHash('sha256').update(rawCookie).digest('hex').slice(0, 12) : '0';
+
+      await respondWithSiteCache(
+        req,
+        res,
+        {
+          cacheKey: `pixiv:list:m=${mode}:q=${q}:o=${order}:r=${restrict}:t=${type}:rm=${rankMode}:u=${userId}:p=${page}:ck=${cookieKey}`,
+          ttlMs: 10 * 60 * 1000,
+          staleGraceMs: 60 * 60 * 1000,
+          defaultError: 'Pixiv R-18 の取得に失敗しました',
+        },
+        async () => {
+          const data = await fetchPixivList(nodeExtraDeps, {
+            mode,
+            q,
+            order,
+            restrict,
+            type,
+            rankMode,
+            userId,
+            page,
+            ua,
+            cookie: rawCookie,
+          });
+          return { ok: data.ok, skipCache: !data.ok, payload: data };
+        },
+      );
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Pixiv R-18 の取得に失敗しました',
+      });
+    }
+  });
+
+  app.get('/api/sites/pixiv/detail', async (req: Request, res: Response) => {
+    try {
+      const id = String(req.query.id ?? '').trim();
+      const ua = req.header('x-custom-ua') || DEFAULT_USER_AGENT;
+      if (!id) {
+        res.status(400).json({ ok: false, error: 'Pixiv 作品 ID または URL を指定してください' });
+        return;
+      }
+      const rawCookie = (req.header('x-pixiv-cookie') || process.env.PIXIV_PHPSESSID || '')
+        .replace(/[\r\n]+/g, ' ')
+        .trim()
+        .slice(0, 1024);
+      const cookieKey = rawCookie ? crypto.createHash('sha256').update(rawCookie).digest('hex').slice(0, 12) : '0';
+
+      await respondWithSiteCache(
+        req,
+        res,
+        {
+          cacheKey: `pixiv:detail:id=${id}:ck=${cookieKey}`,
+          ttlMs: 20 * 60 * 1000,
+          staleGraceMs: 2 * 60 * 60 * 1000,
+          defaultError: 'Pixiv 作品詳細の取得に失敗しました',
+        },
+        async () => {
+          const data = await fetchPixivDetail(nodeExtraDeps, {
+            idOrUrl: id,
+            ua,
+            cookie: rawCookie,
+          });
+          return { ok: data.ok, skipCache: !data.ok, payload: data };
+        },
+      );
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Pixiv 作品詳細の取得に失敗しました',
+      });
+    }
+  });
+
+  app.get('/api/sites/pixiv/image', async (req: Request, res: Response) => {
+    try {
+      const rawUrl = String(req.query.url ?? '').trim();
+      const illustId = String(req.query.id ?? '').trim();
+      if (!rawUrl) {
+        res.status(400).json({ ok: false, error: '画像 URL を指定してください' });
+        return;
+      }
+      const validated = await validateExternalUrl(rawUrl, {
+        allowedHosts: ['i.pximg.net', 's.pximg.net'],
+        requireHttps: true,
+      });
+      const referer =
+        /^\d{3,15}$/.test(illustId)
+          ? `https://www.pixiv.net/artworks/${illustId}`
+          : 'https://www.pixiv.net/';
+      const base64 = await fetchImageAsBase64(validated.toString(), referer, 12 * 1024 * 1024);
+      if (!base64) {
+        res.status(502).json({ ok: false, error: 'Pixiv 画像のBase64変換に失敗しました' });
+        return;
+      }
+      res.json({ ok: true, base64 });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Pixiv 画像のBase64変換に失敗しました',
+      });
+    }
+  });
+
   // Batch Base64 converter for remaining manga pages
   app.post('/api/manga/pages', async (req: Request, res: Response) => {
     try {
       const body = (req.body ?? {}) as { urls?: unknown; referer?: unknown };
       const rawUrls = Array.isArray(body.urls) ? body.urls : [];
-      let referer = 'https://momon-ga.com/';
+      let referer = 'https://momon-ga.la/';
       if (typeof body.referer === 'string' && body.referer.trim()) {
         const normalizedRef = body.referer
           .trim()
-          .replace(/^http:\/\/((?:[a-z0-9-]+\.)*momon-ga\.(?:com|me)(?:\/|$))/i, 'https://$1');
+          .replace(
+            /^http:\/\/((?:[a-z0-9-]+\.)*(?:momon-ga\.(?:la|com|me)|momonga-km\.com)(?:\/|$))/i,
+            'https://$1',
+          );
         const validRef = await validateExternalUrl(normalizedRef, { requireHttps: true });
         referer = `${validRef.origin}/`;
       }
@@ -3780,9 +3939,12 @@ export function createApiApp(): express.Express {
         if (typeof item !== 'string' || !item.trim()) continue;
         const rawPageUrl = item.trim();
         const normalizedPageUrl =
+          referer.includes('momonga-km.com') ||
           referer.includes('momon-ga.') ||
           referer.includes('po-kaki-to.com') ||
-          /momon-ga\.(?:com|me)|po-kaki-to\.com/i.test(rawPageUrl)
+          /(?:momonga-km\.com|momon-ga\.(?:la|com|me)|(?:doujin-assets|pics)\.dmm\.co\.jp|po-kaki-to\.com)/i.test(
+            rawPageUrl,
+          )
             ? rawPageUrl.replace(/^http:\/\//i, 'https://')
             : rawPageUrl;
         const validated = await validateExternalUrl(normalizedPageUrl, { requireHttps: true });
@@ -4743,7 +4905,8 @@ export function createApiApp(): express.Express {
         explicitReferer = `${validatedRef.origin}/`;
       }
 
-      const forceRefresh = String(req.query.refresh ?? '') === '1';
+      const forceRefresh =
+        String(req.query.refresh ?? '') === '1' || Number(req.query.r ?? 0) > 0;
       const etag = buildWeakEtag(`img:${normalizedUrl}|${explicitReferer ?? ''}`);
       if (!forceRefresh && matchesIfNoneMatch(req, etag)) {
         setPublicCdnHeaders(res, {
@@ -4773,9 +4936,24 @@ export function createApiApp(): express.Express {
       let referer = explicitReferer || 'https://njavtv.com/';
       const h = validated.hostname.toLowerCase();
       if (!explicitReferer) {
-        if (h.includes('momon-ga')) referer = 'https://momon-ga.com/';
+        if (
+          h.includes('momonga-km.com') ||
+          h.includes('doujin-assets.dmm.co.jp') ||
+          h.includes('pics.dmm.co.jp')
+        )
+          referer = 'https://momonga-km.com/';
+        else if (h.includes('momon-ga.la') || h.includes('momon-ga.me'))
+          referer = 'https://momon-ga.la/';
+        else if (h.includes('momon-ga')) referer = 'https://momon-ga.com/';
         else if (h.includes('gold-usergeneratedcontent.net') || h.includes('hitomi.la'))
           referer = 'https://hitomi.la/';
+        else if (h.includes('nhentai.net')) referer = 'https://nhentai.net/';
+        else if (h.includes('e-hentai.org') || h.includes('ehgt.org') || h.includes('hath.network'))
+          referer = 'https://e-hentai.org/';
+        else if (h.includes('pximg.net') || h.includes('pixiv.net'))
+          referer = 'https://www.pixiv.net/';
+        else if (h.includes('xbooru.com')) referer = 'https://xbooru.com/';
+        else if (h.includes('yande.re')) referer = 'https://yande.re/';
         else if (h.includes('pashalism')) referer = 'https://pashalism.com/';
         else if (h.includes('eropuru')) referer = 'https://www.eropuru.com/';
         else if (h.includes('nukibooks')) referer = 'https://nukibooks.com/';
@@ -4800,12 +4978,30 @@ export function createApiApp(): express.Express {
         | { ok: false; errorStatus: number; errorMsg: string };
 
       const entry = await imageBinaryCache.coalesce<ProxyFetchResult>(normalizedUrl, async () => {
+        let fetchTargetUrl = normalizedUrl;
+        let fetchReferer = referer;
         const cfSession = getCfSessionForHost(h);
         const activeCookie = cfSession?.cookie || '';
+        const ua = cfSession?.userAgent || DEFAULT_USER_AGENT;
+
+        if ((h === 'e-hentai.org' || h.endsWith('.e-hentai.org')) && validated.pathname.startsWith('/s/')) {
+          const resolvedImgUrl = await resolveEhentaiReaderPageToImageUrl(
+            nodeExtraDeps,
+            normalizedUrl,
+            ua,
+          );
+          if (!resolvedImgUrl) {
+            return { ok: false, errorStatus: 502, errorMsg: 'E-Hentai image resolution failed' };
+          }
+          const validatedImg = await validateExternalUrl(resolvedImgUrl, { requireHttps: false });
+          fetchTargetUrl = validatedImg.toString();
+          fetchReferer = normalizedUrl;
+        }
+
         const buildProxyHeaders = (ck: string): Record<string, string> => {
           const hdrs: Record<string, string> = {
-            'User-Agent': cfSession?.userAgent || DEFAULT_USER_AGENT,
-            Referer: referer,
+            'User-Agent': ua,
+            Referer: fetchReferer,
             Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
           };
           if (ck) hdrs.Cookie = ck;
@@ -4813,7 +5009,7 @@ export function createApiApp(): express.Express {
         };
 
         const upstream = await bridgeFetchBinary(
-          normalizedUrl,
+          fetchTargetUrl,
           buildProxyHeaders(activeCookie),
           { timeoutSec: 12, maxBytes: 8 * 1024 * 1024 },
         );

@@ -170,7 +170,7 @@ export default function App() {
 
   // momon-ga state
   const [momongaLoaded, setMomongaLoaded] = useState(false);
-  const [momongaCategory, setMomongaCategory] = useState('chin');
+  const [momongaCategory, setMomongaCategory] = useState('latest');
   const [momongaQuery, setMomongaQuery] = useState('');
   const [momongaItems, setMomongaItems] = useState<MangaCardItem[]>([]);
   const [momongaPagination, setMomongaPagination] = useState<PaginationInfo>(EMPTY_PAGINATION);
@@ -953,7 +953,7 @@ export default function App() {
 
   const loadMomonga = useCallback(
     async (opts: { category?: string; q?: string; page?: number; refresh?: boolean }) => {
-      const category = opts.category ?? 'chin';
+      const category = opts.category ?? 'latest';
       const q = (opts.q ?? '').trim();
       const page = opts.page ?? 1;
       setMomongaLoaded(true);

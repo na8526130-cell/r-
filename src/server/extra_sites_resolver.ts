@@ -11,6 +11,9 @@ import type {
   MangaCardItem,
   MangaDetail,
   PaginationInfo,
+  PixivIllustDetail,
+  PixivIllustItem,
+  PixivIllustPage,
   RedgifItem,
   VideoCardItem,
 } from '../types.ts';
@@ -1089,6 +1092,7 @@ export function parseEhentaiGalleryFromHtml(
   artist?: string;
   tags: string[];
   readerPageUrls: string[];
+  extraGalleryPageUrls: string[];
 } {
   const $ = cheerio.load(html);
   const title =
@@ -1121,7 +1125,28 @@ export function parseEhentaiGalleryFromHtml(
     }
   });
 
-  return { title, artist, tags, readerPageUrls };
+  const extraGalleryPageUrls: string[] = [];
+  const seenPages = new Set<string>();
+  let maxPageIndex = 0;
+  $('.ptt a[href*="?p="]').each((_i, a) => {
+    const href = safeAbsoluteUrl($(a).attr('href'), galleryUrl);
+    if (!href) return;
+    const m = href.match(/[?&]p=(\d+)/);
+    if (m) {
+      const pIdx = Number.parseInt(m[1], 10);
+      if (pIdx > maxPageIndex) maxPageIndex = pIdx;
+    }
+  });
+  const baseGallery = galleryUrl.split('?')[0];
+  for (let p = 1; p <= Math.min(maxPageIndex, 8); p++) {
+    const pageHref = `${baseGallery}?p=${p}`;
+    if (!seenPages.has(pageHref)) {
+      seenPages.add(pageHref);
+      extraGalleryPageUrls.push(pageHref);
+    }
+  }
+
+  return { title, artist, tags, readerPageUrls, extraGalleryPageUrls };
 }
 
 export function parseEhentaiPageImageFromHtml(html: string, pageUrl: string): string {
@@ -1436,3 +1461,328 @@ export function parseKakuyomuEpisodeFromHtml(html: string): {
   });
   return { chapterTitle, paragraphs };
 }
+
+// =========================================================================
+// 11. Pixiv R-18 イラスト・漫画
+// =========================================================================
+
+export function parsePixivArtworksSearchJson(
+  rawJson: unknown,
+  currentPage = 1,
+): { items: PixivIllustItem[]; pagination: PaginationInfo } {
+  const obj = rawJson as {
+    body?: {
+      illustManga?: { data?: Array<Record<string, unknown>>; total?: number };
+      illust?: { data?: Array<Record<string, unknown>>; total?: number };
+      manga?: { data?: Array<Record<string, unknown>>; total?: number };
+    };
+  };
+  const bucket = obj?.body?.illustManga || obj?.body?.illust || obj?.body?.manga;
+  const list = Array.isArray(bucket?.data) ? bucket!.data! : [];
+  const total = Number(bucket?.total) || 0;
+  const items: PixivIllustItem[] = [];
+
+  for (const row of list) {
+    if (!row || typeof row !== 'object' || row.isAdContainer) continue;
+    const id = String(row.id ?? '').trim();
+    const title = typeof row.title === 'string' ? row.title.trim() : '';
+    const thumb = safeAbsoluteUrl(row.url, 'https://i.pximg.net');
+    if (!id || !/^\d+$/.test(id) || !title) continue;
+    const tags = Array.isArray(row.tags)
+      ? row.tags.map((t) => String(t).trim()).filter(Boolean)
+      : [];
+
+    items.push({
+      id,
+      title,
+      userId: String(row.userId ?? ''),
+      userName: typeof row.userName === 'string' ? row.userName : 'Pixiv作者',
+      thumbnail: thumb,
+      tags: tags.slice(0, 12),
+      xRestrict: Number(row.xRestrict) || 0,
+      pageCount: Math.max(1, Number(row.pageCount) || 1),
+      width: Number(row.width) || 0,
+      height: Number(row.height) || 0,
+      illustType: Number(row.illustType) || 0,
+      bookmarkCount: Number(row.bookmarkCount) || undefined,
+      aiType: Number(row.aiType) || 0,
+      url: `https://www.pixiv.net/artworks/${id}`,
+    });
+  }
+
+  return {
+    items,
+    pagination: {
+      currentPage,
+      hasPrev: currentPage > 1,
+      hasNext: total > currentPage * 60 || items.length >= 40,
+      totalPages: total > 0 ? Math.min(1000, Math.ceil(total / 60)) : undefined,
+    },
+  };
+}
+
+export function parsePixivRankingJson(
+  rawJson: unknown,
+  currentPage = 1,
+  mode = 'daily_r18',
+): { items: PixivIllustItem[]; pagination: PaginationInfo } {
+  const obj = rawJson as {
+    contents?: Array<Record<string, unknown>>;
+    next?: number | boolean;
+    prev?: number | boolean;
+  };
+  const contents = Array.isArray(obj?.contents) ? obj.contents : [];
+  const items: PixivIllustItem[] = [];
+  const isR18Mode = mode.includes('r18');
+
+  for (const row of contents) {
+    if (!row || typeof row !== 'object') continue;
+    const id = String(row.illust_id ?? '').trim();
+    const title = typeof row.title === 'string' ? row.title.trim() : '';
+    const thumb = safeAbsoluteUrl(row.url, 'https://i.pximg.net');
+    if (!id || !/^\d+$/.test(id) || !title) continue;
+    const tags = Array.isArray(row.tags)
+      ? row.tags.map((t) => String(t).trim()).filter(Boolean)
+      : [];
+
+    items.push({
+      id,
+      title,
+      userId: String(row.user_id ?? ''),
+      userName: typeof row.user_name === 'string' ? row.user_name : 'Pixiv作者',
+      thumbnail: thumb,
+      tags: tags.slice(0, 12),
+      xRestrict: isR18Mode ? 1 : 0,
+      pageCount: Math.max(1, Number(row.illust_page_count) || 1),
+      width: Number(row.width) || 0,
+      height: Number(row.height) || 0,
+      illustType: Number(row.illust_type) || 0,
+      bookmarkCount: Number(row.rating_count) || undefined,
+      url: `https://www.pixiv.net/artworks/${id}`,
+    });
+  }
+
+  return {
+    items,
+    pagination: {
+      currentPage,
+      hasPrev: currentPage > 1,
+      hasNext: Boolean(obj?.next) || items.length >= 40,
+    },
+  };
+}
+
+export function parsePixivUserIllustsJson(
+  rawJson: unknown,
+  currentPage = 1,
+): { items: PixivIllustItem[]; pagination: PaginationInfo } {
+  const obj = rawJson as {
+    body?: {
+      illusts?: Array<Record<string, unknown>> | Record<string, Record<string, unknown>>;
+    };
+  };
+  const rawIllusts = obj?.body?.illusts;
+  const list = Array.isArray(rawIllusts)
+    ? rawIllusts
+    : rawIllusts && typeof rawIllusts === 'object'
+      ? Object.values(rawIllusts)
+      : [];
+  const items: PixivIllustItem[] = [];
+
+  for (const row of list) {
+    if (!row || typeof row !== 'object') continue;
+    const id = String(row.id ?? '').trim();
+    const title = typeof row.title === 'string' ? row.title.trim() : '';
+    const thumb = safeAbsoluteUrl(row.url || row.url_s || row.url_ss, 'https://i.pximg.net');
+    if (!id || !/^\d+$/.test(id) || !title) continue;
+    const tags = Array.isArray(row.tags)
+      ? row.tags.map((t) => String(t).trim()).filter(Boolean)
+      : [];
+    items.push({
+      id,
+      title,
+      userId: String(row.user_id ?? row.userId ?? ''),
+      userName: String(row.user_name ?? row.userName ?? 'Pixiv作者'),
+      thumbnail: thumb,
+      tags: tags.slice(0, 12),
+      xRestrict: Number(row.x_restrict ?? row.xRestrict) || 0,
+      pageCount: Math.max(1, Number(row.page_count ?? row.pageCount) || 1),
+      width: Number(row.width) || 0,
+      height: Number(row.height) || 0,
+      illustType: Number(row.type ?? row.illustType) || 0,
+      aiType: Number(row.ai_type ?? row.aiType) || 0,
+      url: `https://www.pixiv.net/artworks/${id}`,
+    });
+  }
+
+  return {
+    items,
+    pagination: {
+      currentPage,
+      hasPrev: currentPage > 1,
+      hasNext: items.length >= 20,
+    },
+  };
+}
+
+export function extractPixivIdsFromYandereJson(rawJson: unknown): string[] {
+  const arr = Array.isArray(rawJson) ? rawJson : [];
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of arr) {
+    if (!raw || typeof raw !== 'object') continue;
+    const p = raw as Record<string, unknown>;
+    const src = typeof p.source === 'string' ? p.source : '';
+    if (!/pximg\.net|pixiv\.net/i.test(src)) continue;
+    const m = src.match(/\/(\d{6,10})(?:_p\d+|[/?#]|$)/) || src.match(/illust_id=(\d{6,10})/);
+    if (m && !seen.has(m[1])) {
+      seen.add(m[1]);
+      ids.push(m[1]);
+    }
+  }
+  return ids;
+}
+
+export function parsePixivTouchIllustDetailsJson(
+  rawJson: unknown,
+  fallbackId = '',
+): { item: PixivIllustItem; detail: PixivIllustDetail } | null {
+  const obj = rawJson as {
+    error?: boolean;
+    body?: {
+      illust_details?: Record<string, unknown>;
+      author_details?: Record<string, unknown>;
+    };
+  };
+  if (obj?.error) return null;
+  const d = obj?.body?.illust_details;
+  if (!d || typeof d !== 'object') return null;
+
+  const id = String(d.id ?? fallbackId).trim();
+  if (!id || !/^\d+$/.test(id)) return null;
+
+  const author = (d.author_details as Record<string, unknown> | undefined) || obj?.body?.author_details;
+  const userId = String(d.user_id ?? author?.user_id ?? '');
+  const userName = String(author?.user_name ?? d.user_name ?? 'Pixiv作者');
+  const title = typeof d.title === 'string' && d.title.trim() ? d.title.trim() : `Pixiv #${id}`;
+  const xRestrict = Number(d.x_restrict) || 0;
+  const pageCount = Math.max(1, Number(d.page_count) || 1);
+  const width = Number(d.width) || 0;
+  const height = Number(d.height) || 0;
+  const tags = Array.isArray(d.tags)
+    ? d.tags.map((t) => String(t).trim()).filter(Boolean)
+    : [];
+  const rawComment = typeof d.comment === 'string' ? d.comment : '';
+  const caption = rawComment
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .trim();
+
+  const thumbS = safeAbsoluteUrl(d.url_s || d.url_ss || d.url, 'https://i.pximg.net');
+  const mainRegular = safeAbsoluteUrl(d.url || d.url_big || d.url_s, 'https://i.pximg.net');
+  const mainOrig = safeAbsoluteUrl(d.url_big || d.url || d.url_s, 'https://i.pximg.net');
+
+  const pages: PixivIllustPage[] = [];
+  if (Array.isArray(d.manga_a) && d.manga_a.length > 0) {
+    d.manga_a.forEach((rawPage, idx) => {
+      if (!rawPage || typeof rawPage !== 'object') return;
+      const pObj = rawPage as Record<string, unknown>;
+      const reg = safeAbsoluteUrl(pObj.url || pObj.url_big, 'https://i.pximg.net');
+      const orig = safeAbsoluteUrl(pObj.url_big || pObj.url, 'https://i.pximg.net');
+      const sm = safeAbsoluteUrl(pObj.url_small || pObj.url, 'https://i.pximg.net');
+      if (reg || orig) {
+        pages.push({
+          page: Number.isFinite(Number(pObj.page)) ? Number(pObj.page) : idx,
+          regularUrl: reg || orig,
+          originalUrl: orig || reg,
+          thumbUrl: sm || reg || orig,
+        });
+      }
+    });
+  }
+
+  if (pages.length === 0 && (mainRegular || mainOrig)) {
+    for (let p = 0; p < Math.min(pageCount, 100); p++) {
+      const reg =
+        p === 0
+          ? mainRegular || mainOrig
+          : (mainRegular || mainOrig).replace(/_p0([_.])/, `_p${p}$1`);
+      const orig =
+        p === 0
+          ? mainOrig || mainRegular
+          : (mainOrig || mainRegular).replace(/_p0([_.])/, `_p${p}$1`);
+      const sm =
+        p === 0
+          ? thumbS || reg
+          : (thumbS || reg).replace(/_p0([_.])/, `_p${p}$1`);
+      pages.push({
+        page: p,
+        regularUrl: reg,
+        originalUrl: orig,
+        thumbUrl: sm,
+      });
+    }
+  }
+
+  const item: PixivIllustItem = {
+    id,
+    title,
+    userId,
+    userName,
+    thumbnail: thumbS || mainRegular,
+    tags: tags.slice(0, 12),
+    xRestrict,
+    pageCount,
+    width,
+    height,
+    illustType: Number(d.type) || 0,
+    bookmarkCount: Number(d.bookmark_user_total) || undefined,
+    aiType: Number(d.ai_type) || 0,
+    url: `https://www.pixiv.net/artworks/${id}`,
+  };
+
+  const detail: PixivIllustDetail = {
+    id,
+    title,
+    caption,
+    userId,
+    userName,
+    xRestrict,
+    pageCount,
+    width,
+    height,
+    tags: tags.slice(0, 20),
+    bookmarkCount: Number(d.bookmark_user_total) || 0,
+    likeCount: Number(d.rating_count) || 0,
+    url: `https://www.pixiv.net/artworks/${id}`,
+    pages,
+  };
+
+  return { item, detail };
+}
+
+export function parsePixivAjaxPagesJson(rawJson: unknown): PixivIllustPage[] {
+  const obj = rawJson as {
+    error?: boolean;
+    body?: Array<{ urls?: Record<string, unknown> }>;
+  };
+  if (obj?.error || !Array.isArray(obj?.body)) return [];
+  const pages: PixivIllustPage[] = [];
+  obj.body.forEach((entry, idx) => {
+    const urls = entry?.urls;
+    if (!urls) return;
+    const regularUrl = safeAbsoluteUrl(urls.regular || urls.small || urls.original, 'https://i.pximg.net');
+    const originalUrl = safeAbsoluteUrl(urls.original || urls.regular, 'https://i.pximg.net');
+    const thumbUrl = safeAbsoluteUrl(urls.small || urls.thumb_mini || urls.regular, 'https://i.pximg.net');
+    if (regularUrl || originalUrl) {
+      pages.push({
+        page: idx,
+        regularUrl: regularUrl || originalUrl,
+        originalUrl: originalUrl || regularUrl,
+        thumbUrl: thumbUrl || regularUrl || originalUrl,
+      });
+    }
+  });
+  return pages;
+}
+

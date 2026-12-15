@@ -39,6 +39,7 @@ import { AsmrView } from './AsmrView';
 import { RedgifsView } from './RedgifsView';
 import { BooruView } from './BooruView';
 import { LongNovelView } from './LongNovelView';
+import { PixivView } from './PixivView';
 
 const SAFE_BASE64_IMAGE_RE =
   /^data:image\/(jpeg|jpg|png|webp|gif|avif);base64,[A-Za-z0-9+/=]+$/i;
@@ -213,12 +214,13 @@ const STRIPCHAT_CATEGORIES = [
 ];
 
 const MOMONGA_CATEGORIES = [
-  { value: 'chin', label: '作家: chin' },
+  { value: 'latest', label: '新着' },
   { value: 'fanzine', label: '同人誌' },
   { value: 'magazine', label: '商業誌' },
   { value: 'trend', label: '急上昇' },
   { value: 'popularity', label: '人気' },
   { value: 'rated', label: '高評価' },
+  { value: 'chin', label: '作家: chin' },
 ];
 
 const HITOMI_CATEGORIES = [
@@ -362,6 +364,7 @@ const SITE_TABS: Array<{ id: SiteId; label: string }> = [
   { id: 'nukibooks', label: 'NukiBooks' },
   { id: 'mangaraw', label: 'MangaRaw' },
   { id: 'booru', label: 'Booru' },
+  { id: 'pixiv', label: 'Pixiv R-18' },
   { id: 'pashalism', label: 'ぱしゃりずむ' },
   { id: 'eropuru', label: 'エロプル' },
   { id: 'pokakito', label: 'ポッカキット' },
@@ -1168,6 +1171,7 @@ export function SiteBrowserView({
           activeSite !== 'asmr' &&
           activeSite !== 'redgifs' &&
           activeSite !== 'booru' &&
+          activeSite !== 'pixiv' &&
           activeSite !== 'longnovel' && (
           <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
             <div className="relative">
@@ -1987,7 +1991,7 @@ export function SiteBrowserView({
                 {momongaQuery ? ` · 検索: ${momongaQuery}` : ''}
               </h1>
               <p className="text-xs text-zinc-400">
-                momon-ga.com のサムネイルと漫画ページ画像をサーバー側で Base64 に変換して表示・保存します。
+                momon-ga.la のサムネイルと漫画ページ画像をサーバー側で Base64 に変換して表示・保存します。
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -3479,6 +3483,13 @@ export function SiteBrowserView({
         <BooruView
           apiBaseUrl={apiBaseUrl}
           cdnBaseUrl={cdnBaseUrl}
+          buildHeaders={buildHeaders}
+        />
+      )}
+      {/* PIXIV R-18 IMAGE VIEW */}
+      {activeSite === 'pixiv' && (
+        <PixivView
+          apiBaseUrl={apiBaseUrl}
           buildHeaders={buildHeaders}
         />
       )}

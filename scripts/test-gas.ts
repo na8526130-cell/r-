@@ -503,7 +503,93 @@ function createComprehensiveMockUpstream(state: {
       };
     }
 
-    // 11. momon-ga
+    // 11. momon-ga.la + momonga-km.com + legacy momon-ga.com
+    if (host.includes('momon-ga.la')) {
+      if (u.pathname.includes('/fanzine/mo4401578')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+          body: `
+            <html><body>
+              <h1>モモンガ最新同人</h1>
+              <div id="post-tag">
+                <a href="/cartoonist/test_author/">テスト作家</a>
+                <a href="/tag/giant_breasts/">巨乳</a>
+              </div>
+              <div id="post-hentai">
+                <img src="https://z3.momon-ga.me/galleries/4401578/1.webp" />
+                <img src="https://z3.momon-ga.me/galleries/4401578/2.webp" />
+              </div>
+            </body></html>
+          `,
+        };
+      }
+      return {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+        body: `
+          <html><body>
+            <div class="post-list">
+              <a href="https://momon-ga.la/fanzine/mo4401578/">
+                <div class="post-list-image">
+                  <img src="https://z3.momon-ga.me/galleries/4401578/1.webp" />
+                  <div class="post-list-wpulike">12+</div>
+                </div>
+                <span>モモンガ最新同人</span>
+                <div class="post-list-time">2026年12月15日</div>
+              </a>
+            </div>
+            <a class="nextpostslink" rel="next" href="https://momon-ga.la/fanzine/page/2/">›</a>
+          </body></html>
+        `,
+      };
+    }
+
+    if (host.includes('momonga-km.com')) {
+      if (u.pathname.includes('/d_850360')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+          body: `
+            <html><body>
+              <h1 class="entry-title">テスト作品名 | 無料エロ漫画 momon:GA</h1>
+              <div class="entry-categories"><a href="/cat/circle1/">テストサークル</a></div>
+              <div class="entry-tags"><a href="/tag/巨乳/">巨乳</a><a href="/tag/中出し/">中出し</a></div>
+              <div class="entry-content">
+                <img src="data:image/svg+xml,%3Csvg%3E%3C/svg%3E" data-src="https://momonga-km.com/wp-content/uploads/2026/12/d_850360pl.jpg" />
+                <img src="https://doujin-assets.dmm.co.jp/digital/comic/d_850360/d_850360pl.jpg" />
+                <img src="data:image/svg+xml,%3Csvg%3E%3C/svg%3E" data-src="https://doujin-assets.dmm.co.jp/digital/comic/d_850360/d_850360jp-001.jpg" />
+                <img src="data:image/svg+xml,%3Csvg%3E%3C/svg%3E" data-src="https://doujin-assets.dmm.co.jp/digital/comic/d_850360/d_850360jp-002.jpg" />
+              </div>
+            </body></html>
+          `,
+        };
+      }
+      return {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+        body: `
+          <html><body>
+            <div class="list">
+              <a href="https://momonga-km.com/d_850360/" class="entry-card-wrap" title="テスト作品名">
+                <article class="entry-card">
+                  <figure class="entry-card-thumb">
+                    <img src="data:image/svg+xml,%3Csvg%3E%3C/svg%3E" data-src="https://momonga-km.com/wp-content/uploads/2026/12/d_850360pl.jpg" />
+                    <span class="cat-label">テストサークル</span>
+                  </figure>
+                  <div class="entry-card-content">
+                    <h2 class="entry-card-title">テスト作品名</h2>
+                    <span class="entry-date">2026.12.13</span>
+                  </div>
+                </article>
+              </a>
+            </div>
+            <div class="pagination"><a class="next page-numbers" href="https://momonga-km.com/page/2/">次</a></div>
+          </body></html>
+        `,
+      };
+    }
+
     if (host.includes('momon-ga.com')) {
       if (u.pathname.includes('/fanzine/9001')) {
         return {
@@ -1188,6 +1274,14 @@ function createComprehensiveMockUpstream(state: {
 
     // 27. Booru (Xbooru & Yande.re)
     if (host.includes('xbooru.com') || host.includes('yande.re')) {
+      const tagParam = u.searchParams.get('tags') || '';
+      if (tagParam.includes('emptyzero')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: '',
+        };
+      }
       return {
         status: 200,
         headers: { 'content-type': 'application/json' },
@@ -1199,6 +1293,7 @@ function createComprehensiveMockUpstream(state: {
             width: 1200,
             height: 1600,
             score: 88,
+            source: host.includes('yande.re') ? 'https://www.pixiv.net/artworks/990011' : '',
             preview_url: `https://cdn-img.${host.includes('yande.re') ? 'yande.re' : 'xbooru.com'}/prev7001.png`,
             sample_url: `https://img.xbooru.com/sample7001.png`,
             file_url: `https://img.xbooru.com/full7001.gif`,
@@ -1249,6 +1344,19 @@ function createComprehensiveMockUpstream(state: {
         };
       }
       if (u.pathname.includes('/g/300001/')) {
+        const ehPage = u.searchParams.get('p') || '0';
+        if (ehPage === '1') {
+          return {
+            status: 200,
+            headers: { 'content-type': 'text/html; charset=utf-8' },
+            body: `
+              <html><body>
+                <h1 id="gj">E-Hentai テストCG集</h1>
+                <div id="gdt"><a href="https://e-hentai.org/s/2222222222/300001-9">9</a></div>
+              </body></html>
+            `,
+          };
+        }
         return {
           status: 200,
           headers: { 'content-type': 'text/html; charset=utf-8' },
@@ -1256,6 +1364,7 @@ function createComprehensiveMockUpstream(state: {
             <html><body>
               <h1 id="gj">E-Hentai テストCG集</h1>
               <div id="taglist"><table><tr><td class="tc">artist:</td><td><a>cg_artist</a></td></tr></table></div>
+              <table class="ptt"><tr><td><a href="https://e-hentai.org/g/300001/abcdef1234/?p=1">2</a></td></tr></table>
               <div id="gdt"><a href="https://e-hentai.org/s/1111111111/300001-1">1</a></div>
             </body></html>
           `,
@@ -1278,8 +1387,74 @@ function createComprehensiveMockUpstream(state: {
       };
     }
 
-    // 30. Long R18 Novel (Pixiv & Kakuyomu)
+    // 30. Long R18 Novel + Pixiv R-18 Illusts
     if (host.includes('pixiv.net')) {
+      if (u.pathname.includes('/touch/ajax/illust/details')) {
+        const pid = u.searchParams.get('illust_id') || '990011';
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            error: false,
+            body: {
+              illust_details: {
+                id: pid,
+                title: 'Pixiv R18 テストイラスト',
+                comment: 'テストコメント',
+                user_id: '55501',
+                author_details: { user_name: 'ピクシブ絵師' },
+                x_restrict: '1',
+                page_count: '2',
+                width: 1200,
+                height: 1600,
+                bookmark_user_total: 420,
+                url: 'https://i.pximg.net/c/600x1200_90/img-master/img/2026/01/01/990011_p0_master1200.jpg',
+                url_s: 'https://i.pximg.net/c/250x250_80_a2/img-master/img/2026/01/01/990011_p0_square1200.jpg',
+                url_big: 'https://i.pximg.net/img-original/img/2026/01/01/990011_p0.png',
+                tags: ['R-18', 'オリジナル'],
+                manga_a: [
+                  {
+                    url: 'https://i.pximg.net/c/1200x1200/img-master/img/2026/01/01/990011_p0_master1200.jpg',
+                    url_big: 'https://i.pximg.net/img-original/img/2026/01/01/990011_p0.png',
+                  },
+                  {
+                    url: 'https://i.pximg.net/c/1200x1200/img-master/img/2026/01/01/990011_p1_master1200.jpg',
+                    url_big: 'https://i.pximg.net/img-original/img/2026/01/01/990011_p1.png',
+                  },
+                ],
+              },
+            },
+          }),
+        };
+      }
+      if (u.pathname.includes('/ajax/search/artworks/')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            error: false,
+            body: {
+              illustManga: {
+                total: 1,
+                data: [
+                  {
+                    id: '990022',
+                    title: '検索テストR18',
+                    userId: '55502',
+                    userName: '検索絵師',
+                    url: 'https://i.pximg.net/c/250x250_80_a2/img-master/img/2026/01/01/990022_p0_square1200.jpg',
+                    tags: ['R-18'],
+                    xRestrict: 1,
+                    pageCount: 1,
+                    width: 1000,
+                    height: 1400,
+                  },
+                ],
+              },
+            },
+          }),
+        };
+      }
       if (u.pathname.includes('/ajax/novel/series_content/')) {
         return {
           status: 200,
@@ -1425,6 +1600,7 @@ test('1. Build artifacts integrity & exact UI/copy preservation', () => {
     'RedGIFs',
     'nhentai',
     'E-Hentai',
+    'Pixiv R-18',
     '長編R18小説',
   ]) {
     assert.ok(html.includes(label), `Missing exact UI label "${label}" in gas/Index.html`);
@@ -1686,22 +1862,40 @@ test('5. All 16 sites, details, fallbacks, Base64 thumbnails, and forbidden head
   assert.equal(ph.json.ok, true);
   assert.equal(ph.json.videos.length, 1);
 
-  // 7. momon-ga list + detail
+  // 7. momon-ga (momon-ga.la primary + momonga-km.com backward compatibility)
   const momo = sim.invokeRpc<ApiResult>('gasApiDispatch', {
     method: 'GET',
-    path: '/api/sites/momon-ga/list?category=chin&page=1',
+    path: '/api/sites/momon-ga/list?category=latest&page=1',
     headers: hdrs,
   });
   assert.equal(momo.json.ok, true);
   assert.equal(momo.json.items.length, 1);
+  assert.equal(momo.json.items[0].title, 'モモンガ最新同人');
+  assert.equal(momo.json.pagination.hasNext, true);
+  assert.ok(String(momo.json.items[0].thumbnail).startsWith('data:image/png;base64,'));
 
   const momoDetail = sim.invokeRpc<ApiResult>('gasApiDispatch', {
     method: 'GET',
-    path: '/api/sites/momon-ga/detail?url=https://momon-ga.com/fanzine/9001/',
+    path: '/api/sites/momon-ga/detail?url=https://momon-ga.la/fanzine/mo4401578/',
     headers: hdrs,
   });
   assert.equal(momoDetail.json.ok, true);
+  assert.equal(momoDetail.json.manga.title, 'モモンガ最新同人');
+  assert.equal(momoDetail.json.manga.referer, 'https://momon-ga.la/');
   assert.equal(momoDetail.json.manga.pageUrls.length, 2);
+  assert.ok(momoDetail.json.manga.pageUrls[0].includes('z3.momon-ga.me/galleries/4401578/1.webp'));
+  assert.ok(momoDetail.json.manga.pageUrls[1].includes('z3.momon-ga.me/galleries/4401578/2.webp'));
+
+  // Backward compatibility check for momonga-km.com detail URLs
+  const momoKmDetail = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/momon-ga/detail?url=https://momonga-km.com/d_850360/',
+    headers: hdrs,
+  });
+  assert.equal(momoKmDetail.json.ok, true);
+  assert.equal(momoKmDetail.json.manga.title, 'テスト作品名');
+  assert.equal(momoKmDetail.json.manga.referer, 'https://momonga-km.com/');
+  assert.equal(momoKmDetail.json.manga.pageUrls.length, 3);
 
   // 8. Hitomi.la (.nozomi binary big-endian + galleries/*.js + gg.js)
   const hitomi = sim.invokeRpc<ApiResult>('gasApiDispatch', {
@@ -2318,10 +2512,10 @@ test('12. Render Cloudflare Free CDN Offloading: static CDN routes, ETag 304, HL
     assert.equal(
       buildCdnImageUrl('https://198.51.100.1/manga/01.webp', {
         kind: 'manga',
-        referer: 'https://momon-ga.com/',
+        referer: 'https://momon-ga.la/',
         cdnBaseUrl: 'https://cdn.example.workers.dev/',
       }),
-      'https://cdn.example.workers.dev/api/cdn/manga/page.webp?url=https%3A%2F%2F198.51.100.1%2Fmanga%2F01.webp&ref=https%3A%2F%2Fmomon-ga.com%2F',
+      'https://cdn.example.workers.dev/api/cdn/manga/page.webp?url=https%3A%2F%2F198.51.100.1%2Fmanga%2F01.webp&ref=https%3A%2F%2Fmomon-ga.la%2F',
     );
     assert.equal(
       buildCdnMediaUrl('/api/hls-proxy?url=x', { cdnBaseUrl: 'https://cdn.example.workers.dev' }),
@@ -2335,7 +2529,7 @@ test('12. Render Cloudflare Free CDN Offloading: static CDN routes, ETag 304, HL
     );
 
     // 3. Public CDN manga image endpoint (no Authorization needed, Cloudflare headers, ETag + 304)
-    const mangaImgPath = `/api/cdn/manga/page.png?url=${encodeURIComponent('https://198.51.100.1/manga/page1.jpg')}&ref=${encodeURIComponent('https://momon-ga.com/')}`;
+    const mangaImgPath = `/api/cdn/manga/page.png?url=${encodeURIComponent('https://198.51.100.1/manga/page1.jpg')}&ref=${encodeURIComponent('https://momon-ga.la/')}`;
     const imgRes1 = await originalFetch(`${base}${mangaImgPath}`);
     assert.equal(imgRes1.status, 200);
     assert.equal(imgRes1.headers.get('content-type'), 'image/png');
@@ -4409,18 +4603,24 @@ test('22. New sites integration (ASMR Base64 audio, Eporner, xHamster, Rule34Vid
     headers: hdrs,
   });
   assert.equal(ehDetail.status, 200);
+  assert.equal(ehDetail.json.manga.pageUrls.length, 2);
   assert.equal(ehDetail.json.manga.pageUrls[0], 'https://e-hentai.org/s/1111111111/300001-1');
+  assert.equal(ehDetail.json.manga.pageUrls[1], 'https://e-hentai.org/s/2222222222/300001-9');
 
   const ehPages = sim.invokeRpc<ApiResult>('gasApiDispatch', {
     method: 'POST',
     path: '/api/manga/pages',
     headers: { 'Content-Type': 'application/json', ...hdrs },
     body: JSON.stringify({
-      urls: ['https://e-hentai.org/s/1111111111/300001-1'],
+      urls: [
+        'https://e-hentai.org/s/1111111111/300001-1',
+        'https://e-hentai.org/s/2222222222/300001-9',
+      ],
       referer: 'https://e-hentai.org/',
     }),
   });
   assert.equal(ehPages.status, 200);
+  assert.equal(ehPages.json.images.length, 2);
   assert.ok(String(ehPages.json.images[0].base64).startsWith('data:image/png;base64,'));
 
   // 10. LongNovel (Pixiv + Kakuyomu)
@@ -4447,6 +4647,63 @@ test('22. New sites integration (ASMR Base64 audio, Eporner, xHamster, Rule34Vid
   });
   assert.equal(lnKakuyomuList.status, 200);
   assert.equal(lnKakuyomuList.json.items[0].id, '168001');
+
+  // 11. Booru empty 0-result response returns empty list cleanly
+  const booruEmpty = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/booru/list?source=xbooru&tags=emptyzero&page=1',
+    headers: hdrs,
+  });
+  assert.equal(booruEmpty.status, 200);
+  assert.equal(booruEmpty.json.ok, true);
+  assert.equal(booruEmpty.json.posts.length, 0);
+
+  // 12. Pixiv R-18 pickup + detail + Base64 image proxy + host validation
+  const pixivPickup = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/pixiv/list?mode=pickup&page=1',
+    headers: hdrs,
+  });
+  assert.equal(pixivPickup.status, 200);
+  assert.equal(pixivPickup.json.ok, true);
+  assert.equal(pixivPickup.json.items[0].id, '990011');
+  assert.equal(pixivPickup.json.items[0].xRestrict, 1);
+  assert.ok(String(pixivPickup.json.items[0].thumbnail).startsWith('data:image/png;base64,'));
+
+  const pixivSearch = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: `/api/sites/pixiv/list?mode=search&q=${encodeURIComponent('オリジナル')}&page=1`,
+    headers: { ...hdrs, 'x-pixiv-cookie': 'PHPSESSID=testsession_token' },
+  });
+  assert.equal(pixivSearch.status, 200);
+  assert.equal(pixivSearch.json.ok, true);
+  assert.equal(pixivSearch.json.items[0].id, '990022');
+
+  const pixivDetail = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: '/api/sites/pixiv/detail?id=990011',
+    headers: hdrs,
+  });
+  assert.equal(pixivDetail.status, 200);
+  assert.equal(pixivDetail.json.ok, true);
+  assert.equal(pixivDetail.json.detail.pages.length, 2);
+  assert.ok(String(pixivDetail.json.detail.initialBase64).startsWith('data:image/png;base64,'));
+
+  const pixivImg = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: `/api/sites/pixiv/image?id=990011&url=${encodeURIComponent('https://i.pximg.net/img-original/img/2026/01/01/990011_p0.png')}`,
+    headers: hdrs,
+  });
+  assert.equal(pixivImg.status, 200);
+  assert.equal(pixivImg.json.ok, true);
+  assert.ok(String(pixivImg.json.base64).startsWith('data:image/png;base64,'));
+
+  const pixivBlockedImg = sim.invokeRpc<ApiResult>('gasApiDispatch', {
+    method: 'GET',
+    path: `/api/sites/pixiv/image?id=990011&url=${encodeURIComponent('https://evil.example.com/payload.png')}`,
+    headers: hdrs,
+  });
+  assert.equal(pixivBlockedImg.status, 400);
 });
 
 async function main() {

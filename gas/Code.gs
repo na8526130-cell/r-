@@ -17636,7 +17636,7 @@ var __StreamLensGas = (() => {
     }
     return results;
   }
-  function fetchImagesAsBase64Batch(urls, referer = "https://momon-ga.com/", concurrency = 16, maxTotalChars = 32e5) {
+  function fetchImagesAsBase64Batch(urls, referer = "https://momon-ga.la/", concurrency = 16, maxTotalChars = 32e5) {
     const encoded = fetchImagesBatchViaFetchAll(
       urls,
       referer,
@@ -17684,8 +17684,15 @@ var __StreamLensGas = (() => {
     "www.min-h.com",
     "twrank.net",
     "www.twrank.net",
+    "momon-ga.la",
+    "www.momon-ga.la",
     "momon-ga.com",
     "www.momon-ga.com",
+    "momon-ga.me",
+    "momonga-km.com",
+    "www.momonga-km.com",
+    "doujin-assets.dmm.co.jp",
+    "pics.dmm.co.jp",
     "nukibooks.com",
     "www.nukibooks.com",
     "gazou.nukibooks.com",
@@ -17750,6 +17757,7 @@ var __StreamLensGas = (() => {
     "www.pixiv.net",
     "pixiv.net",
     "i.pximg.net",
+    "s.pximg.net",
     "kakuyomu.jp",
     "www.kakuyomu.jp",
     "api.syosetu.com"
@@ -19155,7 +19163,27 @@ var __StreamLensGas = (() => {
         readerPageUrls.push(href);
       }
     });
-    return { title, artist, tags, readerPageUrls };
+    const extraGalleryPageUrls = [];
+    const seenPages = /* @__PURE__ */ new Set();
+    let maxPageIndex = 0;
+    $2('.ptt a[href*="?p="]').each((_i, a) => {
+      const href = safeAbsoluteUrl($2(a).attr("href"), galleryUrl);
+      if (!href) return;
+      const m = href.match(/[?&]p=(\d+)/);
+      if (m) {
+        const pIdx = Number.parseInt(m[1], 10);
+        if (pIdx > maxPageIndex) maxPageIndex = pIdx;
+      }
+    });
+    const baseGallery = galleryUrl.split("?")[0];
+    for (let p = 1; p <= Math.min(maxPageIndex, 8); p++) {
+      const pageHref = `${baseGallery}?p=${p}`;
+      if (!seenPages.has(pageHref)) {
+        seenPages.add(pageHref);
+        extraGalleryPageUrls.push(pageHref);
+      }
+    }
+    return { title, artist, tags, readerPageUrls, extraGalleryPageUrls };
   }
   function parseEhentaiPageImageFromHtml(html3, pageUrl) {
     const $2 = load(html3);
@@ -19393,6 +19421,248 @@ var __StreamLensGas = (() => {
       if (text3) paragraphs.push(text3);
     });
     return { chapterTitle, paragraphs };
+  }
+  function parsePixivArtworksSearchJson(rawJson, currentPage = 1) {
+    var _a5, _b, _c, _d, _e;
+    const obj = rawJson;
+    const bucket = ((_a5 = obj == null ? void 0 : obj.body) == null ? void 0 : _a5.illustManga) || ((_b = obj == null ? void 0 : obj.body) == null ? void 0 : _b.illust) || ((_c = obj == null ? void 0 : obj.body) == null ? void 0 : _c.manga);
+    const list = Array.isArray(bucket == null ? void 0 : bucket.data) ? bucket.data : [];
+    const total = Number(bucket == null ? void 0 : bucket.total) || 0;
+    const items = [];
+    for (const row of list) {
+      if (!row || typeof row !== "object" || row.isAdContainer) continue;
+      const id = String((_d = row.id) != null ? _d : "").trim();
+      const title = typeof row.title === "string" ? row.title.trim() : "";
+      const thumb = safeAbsoluteUrl(row.url, "https://i.pximg.net");
+      if (!id || !/^\d+$/.test(id) || !title) continue;
+      const tags = Array.isArray(row.tags) ? row.tags.map((t) => String(t).trim()).filter(Boolean) : [];
+      items.push({
+        id,
+        title,
+        userId: String((_e = row.userId) != null ? _e : ""),
+        userName: typeof row.userName === "string" ? row.userName : "Pixiv\u4F5C\u8005",
+        thumbnail: thumb,
+        tags: tags.slice(0, 12),
+        xRestrict: Number(row.xRestrict) || 0,
+        pageCount: Math.max(1, Number(row.pageCount) || 1),
+        width: Number(row.width) || 0,
+        height: Number(row.height) || 0,
+        illustType: Number(row.illustType) || 0,
+        bookmarkCount: Number(row.bookmarkCount) || void 0,
+        aiType: Number(row.aiType) || 0,
+        url: `https://www.pixiv.net/artworks/${id}`
+      });
+    }
+    return {
+      items,
+      pagination: {
+        currentPage,
+        hasPrev: currentPage > 1,
+        hasNext: total > currentPage * 60 || items.length >= 40,
+        totalPages: total > 0 ? Math.min(1e3, Math.ceil(total / 60)) : void 0
+      }
+    };
+  }
+  function parsePixivRankingJson(rawJson, currentPage = 1, mode = "daily_r18") {
+    var _a5, _b;
+    const obj = rawJson;
+    const contents2 = Array.isArray(obj == null ? void 0 : obj.contents) ? obj.contents : [];
+    const items = [];
+    const isR18Mode = mode.includes("r18");
+    for (const row of contents2) {
+      if (!row || typeof row !== "object") continue;
+      const id = String((_a5 = row.illust_id) != null ? _a5 : "").trim();
+      const title = typeof row.title === "string" ? row.title.trim() : "";
+      const thumb = safeAbsoluteUrl(row.url, "https://i.pximg.net");
+      if (!id || !/^\d+$/.test(id) || !title) continue;
+      const tags = Array.isArray(row.tags) ? row.tags.map((t) => String(t).trim()).filter(Boolean) : [];
+      items.push({
+        id,
+        title,
+        userId: String((_b = row.user_id) != null ? _b : ""),
+        userName: typeof row.user_name === "string" ? row.user_name : "Pixiv\u4F5C\u8005",
+        thumbnail: thumb,
+        tags: tags.slice(0, 12),
+        xRestrict: isR18Mode ? 1 : 0,
+        pageCount: Math.max(1, Number(row.illust_page_count) || 1),
+        width: Number(row.width) || 0,
+        height: Number(row.height) || 0,
+        illustType: Number(row.illust_type) || 0,
+        bookmarkCount: Number(row.rating_count) || void 0,
+        url: `https://www.pixiv.net/artworks/${id}`
+      });
+    }
+    return {
+      items,
+      pagination: {
+        currentPage,
+        hasPrev: currentPage > 1,
+        hasNext: Boolean(obj == null ? void 0 : obj.next) || items.length >= 40
+      }
+    };
+  }
+  function parsePixivUserIllustsJson(rawJson, currentPage = 1) {
+    var _a5, _b, _c, _d, _e, _f, _g, _h, _i, _j;
+    const obj = rawJson;
+    const rawIllusts = (_a5 = obj == null ? void 0 : obj.body) == null ? void 0 : _a5.illusts;
+    const list = Array.isArray(rawIllusts) ? rawIllusts : rawIllusts && typeof rawIllusts === "object" ? Object.values(rawIllusts) : [];
+    const items = [];
+    for (const row of list) {
+      if (!row || typeof row !== "object") continue;
+      const id = String((_b = row.id) != null ? _b : "").trim();
+      const title = typeof row.title === "string" ? row.title.trim() : "";
+      const thumb = safeAbsoluteUrl(row.url || row.url_s || row.url_ss, "https://i.pximg.net");
+      if (!id || !/^\d+$/.test(id) || !title) continue;
+      const tags = Array.isArray(row.tags) ? row.tags.map((t) => String(t).trim()).filter(Boolean) : [];
+      items.push({
+        id,
+        title,
+        userId: String((_d = (_c = row.user_id) != null ? _c : row.userId) != null ? _d : ""),
+        userName: String((_f = (_e = row.user_name) != null ? _e : row.userName) != null ? _f : "Pixiv\u4F5C\u8005"),
+        thumbnail: thumb,
+        tags: tags.slice(0, 12),
+        xRestrict: Number((_g = row.x_restrict) != null ? _g : row.xRestrict) || 0,
+        pageCount: Math.max(1, Number((_h = row.page_count) != null ? _h : row.pageCount) || 1),
+        width: Number(row.width) || 0,
+        height: Number(row.height) || 0,
+        illustType: Number((_i = row.type) != null ? _i : row.illustType) || 0,
+        aiType: Number((_j = row.ai_type) != null ? _j : row.aiType) || 0,
+        url: `https://www.pixiv.net/artworks/${id}`
+      });
+    }
+    return {
+      items,
+      pagination: {
+        currentPage,
+        hasPrev: currentPage > 1,
+        hasNext: items.length >= 20
+      }
+    };
+  }
+  function extractPixivIdsFromYandereJson(rawJson) {
+    const arr = Array.isArray(rawJson) ? rawJson : [];
+    const ids = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const raw of arr) {
+      if (!raw || typeof raw !== "object") continue;
+      const p = raw;
+      const src = typeof p.source === "string" ? p.source : "";
+      if (!/pximg\.net|pixiv\.net/i.test(src)) continue;
+      const m = src.match(/\/(\d{6,10})(?:_p\d+|[/?#]|$)/) || src.match(/illust_id=(\d{6,10})/);
+      if (m && !seen.has(m[1])) {
+        seen.add(m[1]);
+        ids.push(m[1]);
+      }
+    }
+    return ids;
+  }
+  function parsePixivTouchIllustDetailsJson(rawJson, fallbackId = "") {
+    var _a5, _b, _c, _d, _e, _f, _g;
+    const obj = rawJson;
+    if (obj == null ? void 0 : obj.error) return null;
+    const d = (_a5 = obj == null ? void 0 : obj.body) == null ? void 0 : _a5.illust_details;
+    if (!d || typeof d !== "object") return null;
+    const id = String((_b = d.id) != null ? _b : fallbackId).trim();
+    if (!id || !/^\d+$/.test(id)) return null;
+    const author = d.author_details || ((_c = obj == null ? void 0 : obj.body) == null ? void 0 : _c.author_details);
+    const userId = String((_e = (_d = d.user_id) != null ? _d : author == null ? void 0 : author.user_id) != null ? _e : "");
+    const userName = String((_g = (_f = author == null ? void 0 : author.user_name) != null ? _f : d.user_name) != null ? _g : "Pixiv\u4F5C\u8005");
+    const title = typeof d.title === "string" && d.title.trim() ? d.title.trim() : `Pixiv #${id}`;
+    const xRestrict = Number(d.x_restrict) || 0;
+    const pageCount = Math.max(1, Number(d.page_count) || 1);
+    const width = Number(d.width) || 0;
+    const height = Number(d.height) || 0;
+    const tags = Array.isArray(d.tags) ? d.tags.map((t) => String(t).trim()).filter(Boolean) : [];
+    const rawComment = typeof d.comment === "string" ? d.comment : "";
+    const caption = rawComment.replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "").trim();
+    const thumbS = safeAbsoluteUrl(d.url_s || d.url_ss || d.url, "https://i.pximg.net");
+    const mainRegular = safeAbsoluteUrl(d.url || d.url_big || d.url_s, "https://i.pximg.net");
+    const mainOrig = safeAbsoluteUrl(d.url_big || d.url || d.url_s, "https://i.pximg.net");
+    const pages = [];
+    if (Array.isArray(d.manga_a) && d.manga_a.length > 0) {
+      d.manga_a.forEach((rawPage, idx) => {
+        if (!rawPage || typeof rawPage !== "object") return;
+        const pObj = rawPage;
+        const reg = safeAbsoluteUrl(pObj.url || pObj.url_big, "https://i.pximg.net");
+        const orig = safeAbsoluteUrl(pObj.url_big || pObj.url, "https://i.pximg.net");
+        const sm = safeAbsoluteUrl(pObj.url_small || pObj.url, "https://i.pximg.net");
+        if (reg || orig) {
+          pages.push({
+            page: Number.isFinite(Number(pObj.page)) ? Number(pObj.page) : idx,
+            regularUrl: reg || orig,
+            originalUrl: orig || reg,
+            thumbUrl: sm || reg || orig
+          });
+        }
+      });
+    }
+    if (pages.length === 0 && (mainRegular || mainOrig)) {
+      for (let p = 0; p < Math.min(pageCount, 100); p++) {
+        const reg = p === 0 ? mainRegular || mainOrig : (mainRegular || mainOrig).replace(/_p0([_.])/, `_p${p}$1`);
+        const orig = p === 0 ? mainOrig || mainRegular : (mainOrig || mainRegular).replace(/_p0([_.])/, `_p${p}$1`);
+        const sm = p === 0 ? thumbS || reg : (thumbS || reg).replace(/_p0([_.])/, `_p${p}$1`);
+        pages.push({
+          page: p,
+          regularUrl: reg,
+          originalUrl: orig,
+          thumbUrl: sm
+        });
+      }
+    }
+    const item = {
+      id,
+      title,
+      userId,
+      userName,
+      thumbnail: thumbS || mainRegular,
+      tags: tags.slice(0, 12),
+      xRestrict,
+      pageCount,
+      width,
+      height,
+      illustType: Number(d.type) || 0,
+      bookmarkCount: Number(d.bookmark_user_total) || void 0,
+      aiType: Number(d.ai_type) || 0,
+      url: `https://www.pixiv.net/artworks/${id}`
+    };
+    const detail = {
+      id,
+      title,
+      caption,
+      userId,
+      userName,
+      xRestrict,
+      pageCount,
+      width,
+      height,
+      tags: tags.slice(0, 20),
+      bookmarkCount: Number(d.bookmark_user_total) || 0,
+      likeCount: Number(d.rating_count) || 0,
+      url: `https://www.pixiv.net/artworks/${id}`,
+      pages
+    };
+    return { item, detail };
+  }
+  function parsePixivAjaxPagesJson(rawJson) {
+    const obj = rawJson;
+    if ((obj == null ? void 0 : obj.error) || !Array.isArray(obj == null ? void 0 : obj.body)) return [];
+    const pages = [];
+    obj.body.forEach((entry, idx) => {
+      const urls = entry == null ? void 0 : entry.urls;
+      if (!urls) return;
+      const regularUrl = safeAbsoluteUrl(urls.regular || urls.small || urls.original, "https://i.pximg.net");
+      const originalUrl = safeAbsoluteUrl(urls.original || urls.regular, "https://i.pximg.net");
+      const thumbUrl = safeAbsoluteUrl(urls.small || urls.thumb_mini || urls.regular, "https://i.pximg.net");
+      if (regularUrl || originalUrl) {
+        pages.push({
+          page: idx,
+          regularUrl: regularUrl || originalUrl,
+          originalUrl: originalUrl || regularUrl,
+          thumbUrl: thumbUrl || regularUrl || originalUrl
+        });
+      }
+    });
+    return pages;
   }
 
   // src/server/extra_sites_service.ts
@@ -19829,7 +20099,15 @@ var __StreamLensGas = (() => {
       };
     }
     try {
-      const rawJson = JSON.parse(getResponseText(res));
+      const bodyText = getResponseText(res).trim();
+      if (!bodyText) {
+        return {
+          ok: true,
+          posts: [],
+          pagination: { currentPage: page, hasPrev: page > 1, hasNext: false }
+        };
+      }
+      const rawJson = JSON.parse(bodyText);
       const parsed = source === "yandere" ? parseYandereListJson(rawJson, page) : parseXbooruListJson(rawJson, page);
       const posts = deps.attachBase64Thumbnails(parsed.posts, 8, referer);
       return { ok: true, posts, pagination: parsed.pagination };
@@ -19959,7 +20237,29 @@ var __StreamLensGas = (() => {
       return { ok: false, error: pageRes.error || "E-Hentai \u30AE\u30E3\u30E9\u30EA\u30FC\u53D6\u5F97\u306B\u5931\u6557\u3057\u307E\u3057\u305F" };
     }
     const gallery = parseEhentaiGalleryFromHtml(pageRes.html, pageRes.finalUrl || galleryUrl);
-    const firstSlice = gallery.readerPageUrls.slice(0, 8);
+    const allReaderUrls = [...gallery.readerPageUrls];
+    const seenReader = new Set(allReaderUrls);
+    if (gallery.extraGalleryPageUrls.length > 0) {
+      const extraPages = gallery.extraGalleryPageUrls.map(
+        (pUrl) => deps.fetchTargetPage(pUrl, {
+          flareSolverrUrl: opts.flareSolverrUrl,
+          cookie: opts.cookie ? `${opts.cookie}; nw=1` : "nw=1",
+          userAgent: opts.userAgent,
+          allowedHosts: ["e-hentai.org"]
+        })
+      );
+      for (const ep of extraPages) {
+        if (!ep.ok) continue;
+        const parsedEp = parseEhentaiGalleryFromHtml(ep.html, ep.finalUrl || galleryUrl);
+        for (const sUrl of parsedEp.readerPageUrls) {
+          if (!seenReader.has(sUrl)) {
+            seenReader.add(sUrl);
+            allReaderUrls.push(sUrl);
+          }
+        }
+      }
+    }
+    const firstSlice = allReaderUrls.slice(0, 8);
     const resolvedPairs = firstSlice.map((sUrl) => {
       const imgUrl = resolveEhentaiReaderPageToImageUrl(deps, sUrl, opts.userAgent);
       if (!imgUrl) return { url: sUrl, base64: "" };
@@ -19973,7 +20273,7 @@ var __StreamLensGas = (() => {
         url: pageRes.finalUrl || galleryUrl,
         artist: gallery.artist,
         tags: gallery.tags,
-        pageUrls: gallery.readerPageUrls,
+        pageUrls: allReaderUrls,
         initialImages: resolvedPairs.filter((p) => Boolean(p.base64)),
         referer: "https://e-hentai.org/"
       }
@@ -20121,6 +20421,228 @@ var __StreamLensGas = (() => {
         paragraphs: epBody.paragraphs
       }
     };
+  }
+  function buildPixivRequestHeaders(ua, referer, cookie) {
+    const hdrs = {
+      "User-Agent": ua,
+      Accept: "application/json",
+      "Accept-Language": "ja,en-US;q=0.9,en;q=0.8",
+      Referer: referer
+    };
+    const trimmed = (cookie || "").trim();
+    if (trimmed) {
+      hdrs.Cookie = trimmed.includes("=") ? trimmed : `PHPSESSID=${trimmed}`;
+    }
+    return hdrs;
+  }
+  function fetchPixivList(deps, opts) {
+    var _a5, _b;
+    const mode = (opts.mode || "pickup").trim().toLowerCase();
+    const page = Math.max(1, (_a5 = opts.page) != null ? _a5 : 1);
+    const ua = ((_b = opts.ua) == null ? void 0 : _b.trim()) || deps.defaultUserAgent;
+    const hasCookie = Boolean((opts.cookie || "").trim());
+    if (mode === "ranking") {
+      const rankMode = (opts.rankMode || "daily_r18").trim();
+      const url = `https://www.pixiv.net/ranking.php?mode=${encodeURIComponent(rankMode)}&content=illust&p=${page}&format=json`;
+      const res2 = deps.fetchBinary(
+        url,
+        buildPixivRequestHeaders(ua, "https://www.pixiv.net/ranking.php?mode=daily_r18", opts.cookie),
+        { timeoutSec: 15, maxBytes: 4 * 1024 * 1024 }
+      );
+      if (!res2.ok) {
+        const hint = !hasCookie && (res2.status === 403 || res2.status === 401 || res2.status === 400) ? "Pixiv R-18\u30E9\u30F3\u30AD\u30F3\u30B0\u306E\u95B2\u89A7\u306B\u306FPHPSESSID\u8A2D\u5B9A\u304C\u5FC5\u8981\u3067\u3059\uFF08\u300CR-18\u30D4\u30C3\u30AF\u30A2\u30C3\u30D7\u300D\u3084\u300C\u4F5C\u54C1ID/URL\u76F4\u63A5\u8868\u793A\u300D\u306F\u30ED\u30B0\u30A4\u30F3\u4E0D\u8981\u3067\u5229\u7528\u3067\u304D\u307E\u3059\uFF09" : res2.error || `Pixiv\u30E9\u30F3\u30AD\u30F3\u30B0 HTTP ${res2.status}`;
+        return {
+          ok: false,
+          items: [],
+          pagination: { currentPage: page, hasPrev: page > 1, hasNext: false },
+          hasCookie,
+          error: hint
+        };
+      }
+      try {
+        const parsed = parsePixivRankingJson(JSON.parse(getResponseText(res2)), page, rankMode);
+        const items = deps.attachBase64Thumbnails(parsed.items, 12, "https://www.pixiv.net/");
+        return { ok: true, items, pagination: parsed.pagination, hasCookie };
+      } catch (e) {
+        return {
+          ok: false,
+          items: [],
+          pagination: { currentPage: page, hasPrev: page > 1, hasNext: false },
+          hasCookie,
+          error: "Pixiv\u30E9\u30F3\u30AD\u30F3\u30B0 JSON \u306E\u89E3\u6790\u306B\u5931\u6557\u3057\u307E\u3057\u305F"
+        };
+      }
+    }
+    if (mode === "user") {
+      const uid = (opts.userId || "").trim();
+      if (!uid || !/^\d{1,20}$/.test(uid)) {
+        return {
+          ok: false,
+          items: [],
+          pagination: { currentPage: 1, hasPrev: false, hasNext: false },
+          hasCookie,
+          error: "\u6709\u52B9\u306APixiv\u30E6\u30FC\u30B6\u30FCID\u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044"
+        };
+      }
+      const url = `https://www.pixiv.net/touch/ajax/user/illusts?id=${encodeURIComponent(uid)}&type=all&p=${page}`;
+      const res2 = deps.fetchBinary(
+        url,
+        buildPixivRequestHeaders(ua, `https://www.pixiv.net/users/${uid}`, opts.cookie),
+        { timeoutSec: 15, maxBytes: 4 * 1024 * 1024 }
+      );
+      if (!res2.ok) {
+        return {
+          ok: false,
+          items: [],
+          pagination: { currentPage: page, hasPrev: page > 1, hasNext: false },
+          hasCookie,
+          error: res2.error || `Pixiv\u30E6\u30FC\u30B6\u30FC\u4F5C\u54C1 HTTP ${res2.status}`
+        };
+      }
+      try {
+        const parsed = parsePixivUserIllustsJson(JSON.parse(getResponseText(res2)), page);
+        const items = deps.attachBase64Thumbnails(parsed.items, 12, "https://www.pixiv.net/");
+        return { ok: true, items, pagination: parsed.pagination, hasCookie };
+      } catch (e) {
+        return {
+          ok: false,
+          items: [],
+          pagination: { currentPage: page, hasPrev: page > 1, hasNext: false },
+          hasCookie,
+          error: "Pixiv\u30E6\u30FC\u30B6\u30FC\u4F5C\u54C1 JSON \u306E\u89E3\u6790\u306B\u5931\u6557\u3057\u307E\u3057\u305F"
+        };
+      }
+    }
+    if (mode === "pickup" && !hasCookie) {
+      const rawQ = (opts.q || "").trim();
+      const asciiTags = /^[A-Za-z0-9_:\-\s]+$/.test(rawQ) ? rawQ.split(/\s+/).filter(Boolean).slice(0, 3) : [];
+      const yTags = ["rating:explicit", ...asciiTags].join(" ");
+      const yRes = deps.fetchBinary(
+        `https://yande.re/post.json?limit=100&page=${page}&tags=${encodeURIComponent(yTags)}`,
+        {
+          "User-Agent": ua,
+          Accept: "application/json",
+          Referer: "https://yande.re/"
+        },
+        { timeoutSec: 15, maxBytes: 4 * 1024 * 1024 }
+      );
+      if (yRes.ok) {
+        try {
+          const yJson = JSON.parse(getResponseText(yRes));
+          const pixivIds = extractPixivIdsFromYandereJson(yJson).slice(0, 14);
+          if (pixivIds.length > 0) {
+            const detailResults = pixivIds.map((pid) => {
+              var _a22;
+              const dRes = deps.fetchBinary(
+                `https://www.pixiv.net/touch/ajax/illust/details?illust_id=${pid}`,
+                buildPixivRequestHeaders(ua, `https://www.pixiv.net/artworks/${pid}`, opts.cookie),
+                { timeoutSec: 10, maxBytes: 1024 * 1024 }
+              );
+              if (!dRes.ok) return null;
+              try {
+                const parsedDetail = parsePixivTouchIllustDetailsJson(
+                  JSON.parse(getResponseText(dRes)),
+                  pid
+                );
+                return (_a22 = parsedDetail == null ? void 0 : parsedDetail.item) != null ? _a22 : null;
+              } catch (e) {
+                return null;
+              }
+            });
+            const validItems = detailResults.filter((it) => Boolean(it));
+            const r18Only = validItems.filter((it) => it.xRestrict >= 1);
+            const picked = r18Only.length > 0 ? r18Only : validItems;
+            if (picked.length > 0) {
+              const items = deps.attachBase64Thumbnails(picked, 12, "https://www.pixiv.net/");
+              return {
+                ok: true,
+                items,
+                pagination: { currentPage: page, hasPrev: page > 1, hasNext: true },
+                hasCookie
+              };
+            }
+          }
+        } catch (e) {
+        }
+      }
+    }
+    const q = (opts.q || "").trim() || "R-18";
+    const order = opts.order === "popular_d" ? "popular_d" : "date_d";
+    const restrict = opts.restrict === "all" || opts.restrict === "safe" || opts.restrict === "r18" ? opts.restrict : "r18";
+    const type = opts.type === "illust" || opts.type === "manga" ? opts.type : "all";
+    const searchUrl = `https://www.pixiv.net/ajax/search/artworks/${encodeURIComponent(q)}?word=${encodeURIComponent(q)}&order=${order}&mode=${restrict}&p=${page}&s_mode=s_tag&type=${type}&lang=ja`;
+    const res = deps.fetchBinary(
+      searchUrl,
+      buildPixivRequestHeaders(ua, "https://www.pixiv.net/", opts.cookie),
+      { timeoutSec: 15, maxBytes: 4 * 1024 * 1024 }
+    );
+    if (!res.ok) {
+      return {
+        ok: false,
+        items: [],
+        pagination: { currentPage: page, hasPrev: page > 1, hasNext: false },
+        hasCookie,
+        error: res.error || `Pixiv\u691C\u7D22 HTTP ${res.status}`
+      };
+    }
+    try {
+      const parsed = parsePixivArtworksSearchJson(JSON.parse(getResponseText(res)), page);
+      const items = deps.attachBase64Thumbnails(parsed.items, 12, "https://www.pixiv.net/");
+      return { ok: true, items, pagination: parsed.pagination, hasCookie };
+    } catch (e) {
+      return {
+        ok: false,
+        items: [],
+        pagination: { currentPage: page, hasPrev: page > 1, hasNext: false },
+        hasCookie,
+        error: "Pixiv\u691C\u7D22 JSON \u306E\u89E3\u6790\u306B\u5931\u6557\u3057\u307E\u3057\u305F"
+      };
+    }
+  }
+  function fetchPixivDetail(deps, opts) {
+    var _a5, _b, _c;
+    const m = (opts.idOrUrl || "").trim().match(/(\d{3,15})/);
+    const id = (m == null ? void 0 : m[1]) || "";
+    if (!id) {
+      return { ok: false, error: "\u6709\u52B9\u306A Pixiv \u4F5C\u54C1ID \u307E\u305F\u306F URL \u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044" };
+    }
+    const ua = ((_a5 = opts.ua) == null ? void 0 : _a5.trim()) || deps.defaultUserAgent;
+    const res = deps.fetchBinary(
+      `https://www.pixiv.net/touch/ajax/illust/details?illust_id=${id}`,
+      buildPixivRequestHeaders(ua, `https://www.pixiv.net/artworks/${id}`, opts.cookie),
+      { timeoutSec: 15, maxBytes: 2 * 1024 * 1024 }
+    );
+    if (!res.ok) {
+      return { ok: false, error: res.error || `Pixiv\u4F5C\u54C1\u8A73\u7D30 HTTP ${res.status}` };
+    }
+    try {
+      const parsed = parsePixivTouchIllustDetailsJson(JSON.parse(getResponseText(res)), id);
+      if (!parsed) {
+        return { ok: false, error: "Pixiv\u4F5C\u54C1\u304C\u898B\u3064\u304B\u3089\u306A\u3044\u304B\u975E\u516C\u958B\u3067\u3059" };
+      }
+      const detail = parsed.detail;
+      if ((opts.cookie || "").trim() && detail.pageCount > 1) {
+        const pRes = deps.fetchBinary(
+          `https://www.pixiv.net/ajax/illust/${id}/pages?lang=ja`,
+          buildPixivRequestHeaders(ua, `https://www.pixiv.net/artworks/${id}`, opts.cookie),
+          { timeoutSec: 12, maxBytes: 2 * 1024 * 1024 }
+        );
+        if (pRes.ok) {
+          try {
+            const pages = parsePixivAjaxPagesJson(JSON.parse(getResponseText(pRes)));
+            if (pages.length > 0) detail.pages = pages;
+          } catch (e) {
+          }
+        }
+      }
+      const firstUrl = ((_b = detail.pages[0]) == null ? void 0 : _b.regularUrl) || ((_c = detail.pages[0]) == null ? void 0 : _c.originalUrl) || "";
+      if (firstUrl) {
+        detail.initialBase64 = deps.fetchImageAsBase64(firstUrl, `https://www.pixiv.net/artworks/${id}`);
+      }
+      return { ok: true, detail };
+    } catch (e) {
+      return { ok: false, error: "Pixiv\u4F5C\u54C1\u8A73\u7D30 JSON \u306E\u89E3\u6790\u306B\u5931\u6557\u3057\u307E\u3057\u305F" };
+    }
   }
 
   // src/server/site_parsers.ts
@@ -20468,6 +20990,22 @@ var __StreamLensGas = (() => {
     const $2 = load(html3);
     const seen = /* @__PURE__ */ new Set();
     const items = [];
+    const pickFirstHttpSrc = ($img, origin) => {
+      const candidates = [
+        $img.attr("data-src"),
+        $img.attr("data-lazy-src"),
+        $img.attr("data-original"),
+        $img.attr("src")
+      ];
+      for (const raw of candidates) {
+        if (!raw) continue;
+        const trimmed = raw.trim();
+        if (!trimmed || /^data:/i.test(trimmed)) continue;
+        const abs = normalizeMomongaHttps(toAbsoluteUrl(trimmed, origin));
+        if (abs && isSafeHttpUrl(abs)) return abs;
+      }
+      return "";
+    };
     $2('a[href*="/fanzine/"], a[href*="/magazine/"]').each((_idx, el) => {
       var _a5, _b;
       const $a = $2(el);
@@ -20478,9 +21016,7 @@ var __StreamLensGas = (() => {
       if (seen.has(id)) return;
       const $img = $a.find("img").first();
       if ($img.length === 0) return;
-      const rawThumb = $img.attr("data-src") || $img.attr("data-original") || $img.attr("src") || "";
-      const thumbnail = normalizeMomongaHttps(toAbsoluteUrl(rawThumb, "https://momon-ga.com"));
-      const validThumb = thumbnail && isSafeHttpUrl(thumbnail) ? thumbnail : "";
+      const validThumb = pickFirstHttpSrc($img, "https://momon-ga.la");
       const title = ($a.find("span").first().text().trim() || ((_b = $img.attr("alt")) == null ? void 0 : _b.trim()) || id).replace(/\s+/g, " ").trim();
       const date = $a.find(".post-list-time").first().text().trim() || void 0;
       const likes = $a.find(".post-list-wpulike").first().text().trim() || void 0;
@@ -20489,12 +21025,47 @@ var __StreamLensGas = (() => {
         id,
         title,
         thumbnail: validThumb,
-        url: normalizeMomongaHttps(toAbsoluteUrl(href, "https://momon-ga.com")),
+        url: normalizeMomongaHttps(toAbsoluteUrl(href, "https://momon-ga.la")),
         date,
         likes
       });
     });
-    let hasNext = $2('a.next, .pagination a[rel="next"], .nav-links .next').length > 0;
+    if (items.length === 0) {
+      $2("a.entry-card-wrap[href], article.entry-card a[href]").each((_idx, el) => {
+        var _a5, _b, _c;
+        const $a = $2(el);
+        const href = (_a5 = $a.attr("href")) != null ? _a5 : "";
+        const absUrl = normalizeMomongaHttps(toAbsoluteUrl(href, "https://momonga-km.com"));
+        if (!absUrl || !isSafeHttpUrl(absUrl)) return;
+        let slug = "";
+        try {
+          slug = new URL(absUrl).pathname.replace(/^\/+|\/+$/g, "");
+        } catch (e) {
+          slug = "";
+        }
+        if (!slug || seen.has(slug)) return;
+        const $card = $a.hasClass("entry-card-wrap") ? $a : $a.closest("article.entry-card");
+        const $img = ($card.length > 0 ? $card : $a).find("img").first();
+        if ($img.length === 0) return;
+        const validThumb = pickFirstHttpSrc($img, "https://momonga-km.com");
+        const rawTitle = ($card.length > 0 ? $card : $a).find(".entry-card-title").first().text().trim() || ((_b = $a.attr("title")) == null ? void 0 : _b.trim()) || ((_c = $img.attr("alt")) == null ? void 0 : _c.trim()) || slug;
+        const title = rawTitle.replace(/\s+/g, " ").trim();
+        const date = ($card.length > 0 ? $card : $a).find(".entry-date").first().text().trim() || void 0;
+        const circleLabel = ($card.length > 0 ? $card : $a).find(".cat-label").first().text().trim() || void 0;
+        seen.add(slug);
+        items.push({
+          id: slug,
+          title,
+          thumbnail: validThumb,
+          url: absUrl,
+          date,
+          likes: circleLabel
+        });
+      });
+    }
+    let hasNext = $2(
+      'a.next, a.nextpostslink, a[rel="next"], a.next.page-numbers, .pagination a[rel="next"], .pagination-next a, .nav-links .next'
+    ).length > 0;
     let maxPage = currentPage;
     $2('a[href*="/page/"], a[href*="paged="]').each((_i, el) => {
       var _a5;
@@ -20521,12 +21092,31 @@ var __StreamLensGas = (() => {
     const $2 = load(html3);
     const pageUrls = [];
     const seen = /* @__PURE__ */ new Set();
+    const normalizedSource = normalizeMomongaHttps(sourceUrl);
+    let baseOrigin = "https://momon-ga.la";
+    try {
+      baseOrigin = new URL(normalizedSource).origin;
+    } catch (e) {
+      baseOrigin = "https://momon-ga.la";
+    }
+    const resolvedReferer = /momonga-km\.com/i.test(baseOrigin) ? "https://momonga-km.com/" : /momon-ga\.com/i.test(baseOrigin) ? "https://momon-ga.com/" : "https://momon-ga.la/";
     const collectImg = ($img) => {
-      const raw = $img.attr("data-src") || $img.attr("data-original") || $img.attr("src") || "";
-      const abs = normalizeMomongaHttps(toAbsoluteUrl(raw, "https://momon-ga.com"));
-      if (abs && isSafeHttpUrl(abs) && !seen.has(abs)) {
-        seen.add(abs);
-        pageUrls.push(abs);
+      const candidates = [
+        $img.attr("data-src"),
+        $img.attr("data-lazy-src"),
+        $img.attr("data-original"),
+        $img.attr("src")
+      ];
+      for (const raw of candidates) {
+        if (!raw) continue;
+        const trimmed = raw.trim();
+        if (!trimmed || /^data:/i.test(trimmed)) continue;
+        const abs = normalizeMomongaHttps(toAbsoluteUrl(trimmed, baseOrigin));
+        if (abs && isSafeHttpUrl(abs) && !seen.has(abs)) {
+          seen.add(abs);
+          pageUrls.push(abs);
+        }
+        break;
       }
     };
     $2("#post-hentai img, .post-hentai img, .entry-content img").each((_i, el) => {
@@ -20542,19 +21132,50 @@ var __StreamLensGas = (() => {
         collectImg($2(el));
       });
     }
-    const title = ($2("h1").first().text().trim() || ((_a5 = $2('meta[property="og:title"]').attr("content")) == null ? void 0 : _a5.trim()) || $2("title").text().trim() || "\u6F2B\u753B").replace(/\s*\|\s*モモンガッ!!.*$/i, "").trim();
-    const artist = $2('a[href*="/cartoonist/"]').first().text().trim() || void 0;
+    if (pageUrls.length === 0) {
+      $2(".entry-content img, .article-content img").each((_i, el) => {
+        collectImg($2(el));
+      });
+      if (pageUrls.length === 0) {
+        $2(".eye-catch img").each((_i, el) => {
+          collectImg($2(el));
+        });
+      }
+    }
+    let filteredPages = pageUrls;
+    const hasDmmAssets = pageUrls.some(
+      (u) => /(?:doujin-assets|pics)\.dmm\.co\.jp/i.test(u)
+    );
+    if (hasDmmAssets) {
+      const dmmCoverNames = new Set(
+        pageUrls.filter((u) => /(?:doujin-assets|pics)\.dmm\.co\.jp/i.test(u)).map((u) => {
+          var _a22, _b;
+          return (_b = (_a22 = u.split("/").pop()) == null ? void 0 : _a22.toLowerCase()) != null ? _b : "";
+        }).filter((name) => /pl\.(?:jpg|jpeg|png|webp)$/i.test(name))
+      );
+      filteredPages = pageUrls.filter((u) => {
+        var _a22, _b;
+        if (!/momonga-km\.com\/wp-content\/uploads\//i.test(u)) return true;
+        const fname = (_b = (_a22 = u.split("/").pop()) == null ? void 0 : _a22.toLowerCase()) != null ? _b : "";
+        if (dmmCoverNames.has(fname)) return false;
+        if (/pl\.(?:jpg|jpeg|png|webp)$/i.test(fname) && dmmCoverNames.size > 0) return false;
+        return true;
+      });
+    }
+    const title = ($2("h1.entry-title").first().text().trim() || $2("h1").first().text().trim() || ((_a5 = $2('meta[property="og:title"]').attr("content")) == null ? void 0 : _a5.trim()) || $2("title").text().trim() || "\u6F2B\u753B").replace(/\s*\|\s*(?:無料エロ漫画\s*momon:GA|モモンガッ!!).*$/i, "").trim();
+    const artist = $2('.entry-categories a, a[href*="/cartoonist/"]').first().text().trim() || void 0;
     const tags = [];
-    $2('a[href*="/tag/"], a[href*="/genre/"]').each((_i, el) => {
+    $2('.entry-tags a, a[href*="/tag/"], a[href*="/genre/"]').each((_i, el) => {
       const t = $2(el).text().trim();
       if (t && !tags.includes(t)) tags.push(t);
     });
     return {
       title,
-      url: normalizeMomongaHttps(sourceUrl),
+      url: normalizedSource,
       artist,
       tags,
-      pageUrls
+      pageUrls: filteredPages,
+      referer: resolvedReferer
     };
   }
   function parsePashalismListFromHtml(html3, currentPage = 1) {
@@ -26789,7 +27410,7 @@ ${room.intro}`.toLowerCase();
     }
   }
   function gasApiDispatch(req) {
-    var _a5, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t, _u, _v, _w, _x, _y, _z, _A, _B, _C, _D, _E, _F, _G, _H, _I, _J, _K, _L, _M, _N, _O, _P, _Q, _R, _S, _T, _U, _V, _W, _X, _Y, _Z, __, _$, _aa, _ba, _ca, _da, _ea, _fa, _ga, _ha, _ia, _ja, _ka, _la, _ma, _na, _oa, _pa, _qa, _ra, _sa, _ta, _ua, _va, _wa, _xa, _ya, _za, _Aa, _Ba, _Ca, _Da, _Ea, _Fa, _Ga, _Ha, _Ia, _Ja, _Ka, _La, _Ma, _Na, _Oa, _Pa, _Qa, _Ra, _Sa, _Ta, _Ua, _Va, _Wa, _Xa, _Ya, _Za, __a, _$a, _ab, _bb, _cb, _db, _eb, _fb, _gb, _hb, _ib, _jb, _kb, _lb, _mb, _nb, _ob, _pb, _qb, _rb, _sb, _tb, _ub, _vb, _wb, _xb, _yb, _zb, _Ab, _Bb, _Cb;
+    var _a5, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t, _u, _v, _w, _x, _y, _z, _A, _B, _C, _D, _E, _F, _G, _H, _I, _J, _K, _L, _M, _N, _O, _P, _Q, _R, _S, _T, _U, _V, _W, _X, _Y, _Z, __, _$, _aa, _ba, _ca, _da, _ea, _fa, _ga, _ha, _ia, _ja, _ka, _la, _ma, _na, _oa, _pa, _qa, _ra, _sa, _ta, _ua, _va, _wa, _xa, _ya, _za, _Aa, _Ba, _Ca, _Da, _Ea, _Fa, _Ga, _Ha, _Ia, _Ja, _Ka, _La, _Ma, _Na, _Oa, _Pa, _Qa, _Ra, _Sa, _Ta, _Ua, _Va, _Wa, _Xa, _Ya, _Za, __a, _$a, _ab, _bb, _cb, _db, _eb, _fb, _gb, _hb, _ib, _jb, _kb, _lb, _mb, _nb, _ob, _pb, _qb, _rb, _sb, _tb, _ub, _vb, _wb, _xb, _yb, _zb, _Ab, _Bb, _Cb, _Db, _Eb, _Fb, _Gb, _Hb, _Ib, _Jb, _Kb, _Lb, _Mb, _Nb;
     const method = String(req.method || "GET").toUpperCase();
     const rawPath = String(req.path || "/api/health").trim();
     const normalizedPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
@@ -27438,28 +28059,29 @@ ${room.intro}`.toLowerCase();
     }
     if (method === "GET" && pathname === "/api/sites/momon-ga/list") {
       try {
-        const category = ((_t = query.get("category")) != null ? _t : "chin").trim();
+        const category = ((_t = query.get("category")) != null ? _t : "latest").trim();
         const q = ((_u = query.get("q")) != null ? _u : "").trim();
         const page = Math.max(1, Number.parseInt((_v = query.get("page")) != null ? _v : "1", 10) || 1);
-        let basePath = "/cartoonist/chin/";
+        let basePath = "/";
         if (category === "fanzine") basePath = "/fanzine/";
         else if (category === "magazine") basePath = "/magazine/";
         else if (category === "trend") basePath = "/trend/";
         else if (category === "popularity") basePath = "/popularity/";
         else if (category === "rated") basePath = "/rated/";
+        else if (category === "chin") basePath = "/cartoonist/chin/";
         let targetUrl;
         if (q) {
-          const u = new URL("https://momon-ga.com/");
+          const u = new URL("https://momon-ga.la/");
           u.searchParams.set("s", q);
           if (page > 1) u.searchParams.set("paged", String(page));
           targetUrl = u.toString();
         } else {
-          targetUrl = page > 1 ? `https://momon-ga.com${basePath}page/${page}/` : `https://momon-ga.com${basePath}`;
+          targetUrl = page > 1 ? `https://momon-ga.la${basePath}page/${page}/` : `https://momon-ga.la${basePath}`;
         }
         return respondWithSiteCache(
           query,
           {
-            cacheKey: `momonga:list:cat=${category}:q=${q}:p${page}`,
+            cacheKey: `momonga:la:list:cat=${category}:q=${q}:p${page}`,
             ttlMs: 20 * 60 * 1e3,
             staleGraceMs: 6 * 60 * 60 * 1e3,
             defaultError: "momon-ga \u306E\u53D6\u5F97\u306B\u5931\u6557\u3057\u307E\u3057\u305F"
@@ -27467,7 +28089,14 @@ ${room.intro}`.toLowerCase();
           () => {
             const opts = readFetcherOptions(reqHeaders);
             const result = fetchTargetPage(targetUrl, __spreadProps8(__spreadValues11({}, opts), {
-              allowedHosts: ["momon-ga.com", "www.momon-ga.com"]
+              allowedHosts: [
+                "momon-ga.la",
+                "www.momon-ga.la",
+                "momonga-km.com",
+                "www.momonga-km.com",
+                "momon-ga.com",
+                "www.momon-ga.com"
+              ]
             }));
             if (!result.ok) {
               return {
@@ -27485,7 +28114,7 @@ ${room.intro}`.toLowerCase();
             const itemsWithBase64 = attachBase64Thumbnails(
               parsed.items,
               8,
-              "https://momon-ga.com/"
+              "https://momon-ga.la/"
             );
             return {
               ok: true,
@@ -27507,18 +28136,28 @@ ${room.intro}`.toLowerCase();
     }
     if (method === "GET" && pathname === "/api/sites/momon-ga/detail") {
       try {
-        const rawUrl = ((_w = query.get("url")) != null ? _w : "").trim().replace(/^http:\/\/((?:[a-z0-9-]+\.)*momon-ga\.(?:com|me)(?:\/|$))/i, "https://$1").replace(/^http:\/\//i, "https://");
+        const rawUrl = ((_w = query.get("url")) != null ? _w : "").trim().replace(
+          /^http:\/\/((?:[a-z0-9-]+\.)*(?:momon-ga\.(?:la|com|me)|momonga-km\.com)(?:\/|$))/i,
+          "https://$1"
+        ).replace(/^http:\/\//i, "https://");
         if (!rawUrl) {
           return makeJsonResponse(400, { ok: false, error: "\u6F2B\u753B\u30DA\u30FC\u30B8\u306E URL \u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044" });
         }
         const validated = validateExternalUrl(rawUrl, {
-          allowedHosts: ["momon-ga.com", "www.momon-ga.com"],
+          allowedHosts: [
+            "momon-ga.la",
+            "www.momon-ga.la",
+            "momonga-km.com",
+            "www.momonga-km.com",
+            "momon-ga.com",
+            "www.momon-ga.com"
+          ],
           requireHttps: true
         });
         return respondWithSiteCache(
           query,
           {
-            cacheKey: `momonga:detail:${validated.toString()}`,
+            cacheKey: `momonga:la:detail:${validated.toString()}`,
             ttlMs: 60 * 60 * 1e3,
             staleGraceMs: 6 * 60 * 60 * 1e3,
             defaultError: "\u6F2B\u753B\u30DA\u30FC\u30B8\u306E\u89E3\u6790\u306B\u5931\u6557\u3057\u307E\u3057\u305F"
@@ -27526,7 +28165,14 @@ ${room.intro}`.toLowerCase();
           () => {
             const opts = readFetcherOptions(reqHeaders);
             const result = fetchTargetPage(validated.toString(), __spreadProps8(__spreadValues11({}, opts), {
-              allowedHosts: ["momon-ga.com", "www.momon-ga.com"]
+              allowedHosts: [
+                "momon-ga.la",
+                "www.momon-ga.la",
+                "momonga-km.com",
+                "www.momonga-km.com",
+                "momon-ga.com",
+                "www.momon-ga.com"
+              ]
             }));
             if (!result.ok) {
               return {
@@ -27541,9 +28187,11 @@ ${room.intro}`.toLowerCase();
               };
             }
             const detail = parseMomongaDetailFromHtml(result.html, result.finalUrl);
+            const hostLc = validated.hostname.toLowerCase();
+            const siteReferer = detail.referer || (hostLc.includes("momonga-km.com") ? "https://momonga-km.com/" : hostLc.includes("momon-ga.com") ? "https://momon-ga.com/" : "https://momon-ga.la/");
             const initialImages = fetchImagesAsBase64Batch(
               detail.pageUrls.slice(0, 10),
-              "https://momon-ga.com/",
+              siteReferer,
               8
             );
             return {
@@ -27552,7 +28200,7 @@ ${room.intro}`.toLowerCase();
               payload: {
                 ok: true,
                 manga: __spreadProps8(__spreadValues11({}, detail), {
-                  referer: "https://momon-ga.com/",
+                  referer: siteReferer,
                   initialImages
                 })
               }
@@ -29335,12 +29983,122 @@ ${room.intro}`.toLowerCase();
         });
       }
     }
+    if (method === "GET" && pathname === "/api/sites/pixiv/list") {
+      try {
+        const mode = ((_lb = query.get("mode")) != null ? _lb : "pickup").trim().toLowerCase();
+        const q = ((_mb = query.get("q")) != null ? _mb : "").trim();
+        const order = ((_nb = query.get("order")) != null ? _nb : "date_d").trim();
+        const restrict = ((_ob = query.get("restrict")) != null ? _ob : "r18").trim();
+        const type = ((_pb = query.get("type")) != null ? _pb : "all").trim();
+        const rankMode = ((_qb = query.get("rankMode")) != null ? _qb : "daily_r18").trim();
+        const userId = ((_rb = query.get("userId")) != null ? _rb : "").trim();
+        const page = Math.max(1, Number.parseInt((_sb = query.get("page")) != null ? _sb : "1", 10) || 1);
+        const ua = getHeaderCaseInsensitive(reqHeaders, "x-custom-ua") || DEFAULT_USER_AGENT;
+        const rawCookie = (getHeaderCaseInsensitive(reqHeaders, "x-pixiv-cookie") || getScriptProperty("PIXIV_PHPSESSID") || "").replace(/[\r\n]+/g, " ").trim().slice(0, 1024);
+        const cookieKey = rawCookie ? node_crypto_shim_default.createHash("sha256").update(rawCookie).digest("hex").slice(0, 12) : "0";
+        return respondWithSiteCache(
+          query,
+          {
+            cacheKey: `pixiv:list:m=${mode}:q=${q}:o=${order}:r=${restrict}:t=${type}:rm=${rankMode}:u=${userId}:p=${page}:ck=${cookieKey}`,
+            ttlMs: 10 * 60 * 1e3,
+            staleGraceMs: 60 * 60 * 1e3,
+            defaultError: "Pixiv R-18 \u306E\u53D6\u5F97\u306B\u5931\u6557\u3057\u307E\u3057\u305F"
+          },
+          () => {
+            const data2 = fetchPixivList(gasExtraDeps, {
+              mode,
+              q,
+              order,
+              restrict,
+              type,
+              rankMode,
+              userId,
+              page,
+              ua,
+              cookie: rawCookie
+            });
+            return { ok: data2.ok, skipCache: !data2.ok, payload: data2 };
+          }
+        );
+      } catch (err) {
+        return makeJsonResponse(400, {
+          ok: false,
+          error: err instanceof Error ? err.message : "Pixiv R-18 \u306E\u53D6\u5F97\u306B\u5931\u6557\u3057\u307E\u3057\u305F"
+        });
+      }
+    }
+    if (method === "GET" && pathname === "/api/sites/pixiv/detail") {
+      try {
+        const id = ((_tb = query.get("id")) != null ? _tb : "").trim();
+        const ua = getHeaderCaseInsensitive(reqHeaders, "x-custom-ua") || DEFAULT_USER_AGENT;
+        if (!id) {
+          return makeJsonResponse(400, {
+            ok: false,
+            error: "Pixiv \u4F5C\u54C1 ID \u307E\u305F\u306F URL \u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044"
+          });
+        }
+        const rawCookie = (getHeaderCaseInsensitive(reqHeaders, "x-pixiv-cookie") || getScriptProperty("PIXIV_PHPSESSID") || "").replace(/[\r\n]+/g, " ").trim().slice(0, 1024);
+        const cookieKey = rawCookie ? node_crypto_shim_default.createHash("sha256").update(rawCookie).digest("hex").slice(0, 12) : "0";
+        return respondWithSiteCache(
+          query,
+          {
+            cacheKey: `pixiv:detail:id=${id}:ck=${cookieKey}`,
+            ttlMs: 20 * 60 * 1e3,
+            staleGraceMs: 2 * 60 * 60 * 1e3,
+            defaultError: "Pixiv \u4F5C\u54C1\u8A73\u7D30\u306E\u53D6\u5F97\u306B\u5931\u6557\u3057\u307E\u3057\u305F"
+          },
+          () => {
+            const data2 = fetchPixivDetail(gasExtraDeps, {
+              idOrUrl: id,
+              ua,
+              cookie: rawCookie
+            });
+            return { ok: data2.ok, skipCache: !data2.ok, payload: data2 };
+          }
+        );
+      } catch (err) {
+        return makeJsonResponse(400, {
+          ok: false,
+          error: err instanceof Error ? err.message : "Pixiv \u4F5C\u54C1\u8A73\u7D30\u306E\u53D6\u5F97\u306B\u5931\u6557\u3057\u307E\u3057\u305F"
+        });
+      }
+    }
+    if (method === "GET" && pathname === "/api/sites/pixiv/image") {
+      try {
+        const rawUrl = ((_ub = query.get("url")) != null ? _ub : "").trim();
+        const illustId = ((_vb = query.get("id")) != null ? _vb : "").trim();
+        if (!rawUrl) {
+          return makeJsonResponse(400, { ok: false, error: "\u753B\u50CF URL \u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044" });
+        }
+        const validated = validateExternalUrl(rawUrl, {
+          allowedHosts: ["i.pximg.net", "s.pximg.net"],
+          requireHttps: true
+        });
+        const referer = /^\d{3,15}$/.test(illustId) ? `https://www.pixiv.net/artworks/${illustId}` : "https://www.pixiv.net/";
+        const base64 = fetchImageAsBase64(validated.toString(), referer, 12 * 1024 * 1024);
+        if (!base64) {
+          return makeJsonResponse(502, {
+            ok: false,
+            error: "Pixiv \u753B\u50CF\u306EBase64\u5909\u63DB\u306B\u5931\u6557\u3057\u307E\u3057\u305F"
+          });
+        }
+        return makeJsonResponse(200, { ok: true, base64 });
+      } catch (err) {
+        return makeJsonResponse(400, {
+          ok: false,
+          error: err instanceof Error ? err.message : "Pixiv \u753B\u50CF\u306EBase64\u5909\u63DB\u306B\u5931\u6557\u3057\u307E\u3057\u305F"
+        });
+      }
+    }
     if (method === "POST" && pathname === "/api/manga/pages") {
       try {
         const rawUrls = Array.isArray(parsedBody.urls) ? parsedBody.urls : [];
-        let referer = "https://momon-ga.com/";
+        let referer = "https://momon-ga.la/";
         if (typeof parsedBody.referer === "string" && parsedBody.referer.trim()) {
-          const normalizedRef = parsedBody.referer.trim().replace(/^http:\/\/((?:[a-z0-9-]+\.)*momon-ga\.(?:com|me)(?:\/|$))/i, "https://$1");
+          const normalizedRef = parsedBody.referer.trim().replace(
+            /^http:\/\/((?:[a-z0-9-]+\.)*(?:momon-ga\.(?:la|com|me)|momonga-km\.com)(?:\/|$))/i,
+            "https://$1"
+          );
           const validRef = validateExternalUrl(normalizedRef, { requireHttps: true });
           referer = `${validRef.origin}/`;
         }
@@ -29348,7 +30106,9 @@ ${room.intro}`.toLowerCase();
         for (const item of rawUrls.slice(0, 20)) {
           if (typeof item !== "string" || !item.trim()) continue;
           const rawPageUrl = item.trim();
-          const normalizedPageUrl = referer.includes("momon-ga.") || referer.includes("po-kaki-to.com") || /momon-ga\.(?:com|me)|po-kaki-to\.com/i.test(rawPageUrl) ? rawPageUrl.replace(/^http:\/\//i, "https://") : rawPageUrl;
+          const normalizedPageUrl = referer.includes("momonga-km.com") || referer.includes("momon-ga.") || referer.includes("po-kaki-to.com") || /(?:momonga-km\.com|momon-ga\.(?:la|com|me)|(?:doujin-assets|pics)\.dmm\.co\.jp|po-kaki-to\.com)/i.test(
+            rawPageUrl
+          ) ? rawPageUrl.replace(/^http:\/\//i, "https://") : rawPageUrl;
           const validated = validateExternalUrl(normalizedPageUrl, { requireHttps: true });
           safeUrls.push(validated.toString());
         }
@@ -29396,9 +30156,9 @@ ${room.intro}`.toLowerCase();
     }
     if (method === "GET" && pathname === "/api/video") {
       try {
-        const site = ((_lb = query.get("site")) != null ? _lb : "").trim().toLowerCase();
-        const rawSlug = ((_mb = query.get("slug")) != null ? _mb : "").trim();
-        const rawUrl = ((_nb = query.get("url")) != null ? _nb : "").trim();
+        const site = ((_wb = query.get("site")) != null ? _wb : "").trim().toLowerCase();
+        const rawSlug = ((_xb = query.get("slug")) != null ? _xb : "").trim();
+        const rawUrl = ((_yb = query.get("url")) != null ? _yb : "").trim();
         let targetUrl = "";
         if (rawUrl) {
           const validated = validateExternalUrl(rawUrl, {
@@ -29446,10 +30206,10 @@ ${room.intro}`.toLowerCase();
           return makeJsonResponse(400, { ok: false, error: "slug \u307E\u305F\u306F url \u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044" });
         }
         const opts = readFetcherOptions(reqHeaders);
-        const propSolver = (((_ob = getScriptProps()) == null ? void 0 : _ob.getProperty("FLARESOLVERR_URL")) || "").trim();
-        const hasSolver = Boolean(((_pb = opts.flareSolverrUrl) == null ? void 0 : _pb.trim()) || propSolver);
-        const hasCookie = Boolean((_qb = opts.cookie) == null ? void 0 : _qb.trim());
-        const credSuffix = hasCookie ? `:c=${node_crypto_shim_default.createHash("sha256").update(`${(_rb = opts.cookie) != null ? _rb : ""}|${(_sb = opts.userAgent) != null ? _sb : ""}`).digest("hex").slice(0, 12)}` : "";
+        const propSolver = (((_zb = getScriptProps()) == null ? void 0 : _zb.getProperty("FLARESOLVERR_URL")) || "").trim();
+        const hasSolver = Boolean(((_Ab = opts.flareSolverrUrl) == null ? void 0 : _Ab.trim()) || propSolver);
+        const hasCookie = Boolean((_Bb = opts.cookie) == null ? void 0 : _Bb.trim());
+        const credSuffix = hasCookie ? `:c=${node_crypto_shim_default.createHash("sha256").update(`${(_Cb = opts.cookie) != null ? _Cb : ""}|${(_Db = opts.userAgent) != null ? _Db : ""}`).digest("hex").slice(0, 12)}` : "";
         const isStripchatTarget = site === "stripchat" || targetUrl.includes("stripchat.");
         return respondWithSiteCache(
           query,
@@ -29727,8 +30487,8 @@ ${room.intro}`.toLowerCase();
     }
     if (method === "GET" && pathname === "/api/hls-variants") {
       try {
-        const targetRaw = ((_tb = query.get("url")) != null ? _tb : "").trim();
-        const refRaw = ((_ub = query.get("ref")) != null ? _ub : "").trim();
+        const targetRaw = ((_Eb = query.get("url")) != null ? _Eb : "").trim();
+        const refRaw = ((_Fb = query.get("ref")) != null ? _Fb : "").trim();
         if (!targetRaw) {
           return makeJsonResponse(400, { ok: false, error: "URL\u304C\u6307\u5B9A\u3055\u308C\u3066\u3044\u307E\u305B\u3093" });
         }
@@ -29770,7 +30530,7 @@ ${room.intro}`.toLowerCase();
       }
     }
     if (method === "GET" && pathname === "/api/image-proxy") {
-      const targetUrl = ((_vb = query.get("url")) != null ? _vb : "").trim();
+      const targetUrl = ((_Gb = query.get("url")) != null ? _Gb : "").trim();
       if (!targetUrl) {
         return makeJsonResponse(400, { ok: false, error: "Missing url parameter" });
       }
@@ -29828,9 +30588,9 @@ ${room.intro}`.toLowerCase();
     if (method === "GET" && pathname === "/api/okazu/posts") {
       try {
         const result = gasListOkazuPosts({
-          q: (_wb = query.get("q")) != null ? _wb : "",
-          category: (_xb = query.get("category")) != null ? _xb : "",
-          sort: (_yb = query.get("sort")) != null ? _yb : "",
+          q: (_Hb = query.get("q")) != null ? _Hb : "",
+          category: (_Ib = query.get("category")) != null ? _Ib : "",
+          sort: (_Jb = query.get("sort")) != null ? _Jb : "",
           page: Number(query.get("page")) || 1,
           limit: Number(query.get("limit")) || 18
         });
@@ -29900,8 +30660,8 @@ ${room.intro}`.toLowerCase();
     if (method === "GET" && pathname === "/api/bunse/rooms") {
       try {
         const result = gasListBunseRooms({
-          category: (_zb = query.get("category")) != null ? _zb : "",
-          q: (_Ab = query.get("q")) != null ? _Ab : ""
+          category: (_Kb = query.get("category")) != null ? _Kb : "",
+          q: (_Lb = query.get("q")) != null ? _Lb : ""
         });
         return makeJsonResponse(200, __spreadValues11({ ok: true }, result));
       } catch (err) {
@@ -29965,7 +30725,7 @@ ${room.intro}`.toLowerCase();
     if (method === "GET" && pathname === "/api/bunse/match/status") {
       try {
         const result = gasGetBunseMatchStatus({
-          participantId: (_Bb = query.get("participantId")) != null ? _Bb : ""
+          participantId: (_Mb = query.get("participantId")) != null ? _Mb : ""
         });
         return makeJsonResponse(200, __spreadValues11({ ok: true }, result));
       } catch (err) {
@@ -30041,7 +30801,7 @@ ${room.intro}`.toLowerCase();
       try {
         const detail = gasGetBunseRoomDetail({
           roomId: decodeURIComponent(bunseRoomMatch[1]),
-          participantId: (_Cb = query.get("participantId")) != null ? _Cb : ""
+          participantId: (_Nb = query.get("participantId")) != null ? _Nb : ""
         });
         return makeJsonResponse(200, __spreadValues11({ ok: true }, detail));
       } catch (err) {
@@ -30055,8 +30815,19 @@ ${room.intro}`.toLowerCase();
   }
   function inferImageReferer(hostname) {
     const h = hostname.toLowerCase();
+    if (h.includes("momonga-km.com") || h.includes("doujin-assets.dmm.co.jp") || h.includes("pics.dmm.co.jp")) {
+      return "https://momonga-km.com/";
+    }
+    if (h.includes("momon-ga.la") || h.includes("momon-ga.me")) return "https://momon-ga.la/";
     if (h.includes("momon-ga")) return "https://momon-ga.com/";
     if (h.includes("gold-usergeneratedcontent.net") || h.includes("hitomi.la")) return "https://hitomi.la/";
+    if (h.includes("nhentai.net")) return "https://nhentai.net/";
+    if (h.includes("e-hentai.org") || h.includes("ehgt.org") || h.includes("hath.network")) {
+      return "https://e-hentai.org/";
+    }
+    if (h.includes("pximg.net") || h.includes("pixiv.net")) return "https://www.pixiv.net/";
+    if (h.includes("xbooru.com")) return "https://xbooru.com/";
+    if (h.includes("yande.re")) return "https://yande.re/";
     if (h.includes("pashalism")) return "https://pashalism.com/";
     if (h.includes("eropuru")) return "https://www.eropuru.com/";
     if (h.includes("nukibooks")) return "https://nukibooks.com/";

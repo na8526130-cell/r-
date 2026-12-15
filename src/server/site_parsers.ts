@@ -473,6 +473,24 @@ export function parseMomongaListFromHtml(
   const seen = new Set<string>();
   const items: MangaCardItem[] = [];
 
+  const pickFirstHttpSrc = ($img: cheerio.Cheerio<any>, origin: string): string => {
+    const candidates = [
+      $img.attr('data-src'),
+      $img.attr('data-lazy-src'),
+      $img.attr('data-original'),
+      $img.attr('src'),
+    ];
+    for (const raw of candidates) {
+      if (!raw) continue;
+      const trimmed = raw.trim();
+      if (!trimmed || /^data:/i.test(trimmed)) continue;
+      const abs = normalizeMomongaHttps(toAbsoluteUrl(trimmed, origin));
+      if (abs && isSafeHttpUrl(abs)) return abs;
+    }
+    return '';
+  };
+
+  // Primary momon-ga.la markup (/fanzine/... or /magazine/...)
   $('a[href*="/fanzine/"], a[href*="/magazine/"]').each((_idx, el) => {
     const $a = $(el);
     const href = $a.attr('href') ?? '';
@@ -485,14 +503,7 @@ export function parseMomongaListFromHtml(
     const $img = $a.find('img').first();
     if ($img.length === 0) return;
 
-    const rawThumb =
-      $img.attr('data-src') ||
-      $img.attr('data-original') ||
-      $img.attr('src') ||
-      '';
-    const thumbnail = normalizeMomongaHttps(toAbsoluteUrl(rawThumb, 'https://momon-ga.com'));
-    const validThumb = thumbnail && isSafeHttpUrl(thumbnail) ? thumbnail : '';
-
+    const validThumb = pickFirstHttpSrc($img, 'https://momon-ga.la');
     const title = (
       $a.find('span').first().text().trim() ||
       $img.attr('alt')?.trim() ||
@@ -509,13 +520,61 @@ export function parseMomongaListFromHtml(
       id,
       title,
       thumbnail: validThumb,
-      url: normalizeMomongaHttps(toAbsoluteUrl(href, 'https://momon-ga.com')),
+      url: normalizeMomongaHttps(toAbsoluteUrl(href, 'https://momon-ga.la')),
       date,
       likes,
     });
   });
 
-  let hasNext = $('a.next, .pagination a[rel="next"], .nav-links .next').length > 0;
+  // Fallback to WordPress Cocoon layout (momonga-km.com) if no fanzine/magazine items matched
+  if (items.length === 0) {
+    $('a.entry-card-wrap[href], article.entry-card a[href]').each((_idx, el) => {
+      const $a = $(el);
+      const href = $a.attr('href') ?? '';
+      const absUrl = normalizeMomongaHttps(toAbsoluteUrl(href, 'https://momonga-km.com'));
+      if (!absUrl || !isSafeHttpUrl(absUrl)) return;
+
+      let slug = '';
+      try {
+        slug = new URL(absUrl).pathname.replace(/^\/+|\/+$/g, '');
+      } catch {
+        slug = '';
+      }
+      if (!slug || seen.has(slug)) return;
+
+      const $card = $a.hasClass('entry-card-wrap') ? $a : $a.closest('article.entry-card');
+      const $img = ($card.length > 0 ? $card : $a).find('img').first();
+      if ($img.length === 0) return;
+
+      const validThumb = pickFirstHttpSrc($img, 'https://momonga-km.com');
+      const rawTitle =
+        ($card.length > 0 ? $card : $a).find('.entry-card-title').first().text().trim() ||
+        $a.attr('title')?.trim() ||
+        $img.attr('alt')?.trim() ||
+        slug;
+      const title = rawTitle.replace(/\s+/g, ' ').trim();
+
+      const date =
+        ($card.length > 0 ? $card : $a).find('.entry-date').first().text().trim() || undefined;
+      const circleLabel =
+        ($card.length > 0 ? $card : $a).find('.cat-label').first().text().trim() || undefined;
+
+      seen.add(slug);
+      items.push({
+        id: slug,
+        title,
+        thumbnail: validThumb,
+        url: absUrl,
+        date,
+        likes: circleLabel,
+      });
+    });
+  }
+
+  let hasNext =
+    $(
+      'a.next, a.nextpostslink, a[rel="next"], a.next.page-numbers, .pagination a[rel="next"], .pagination-next a, .nav-links .next',
+    ).length > 0;
   let maxPage = currentPage;
   $('a[href*="/page/"], a[href*="paged="]').each((_i, el) => {
     const href = $(el).attr('href') ?? '';
@@ -545,20 +604,40 @@ export function parseMomongaDetailFromHtml(
   const $ = cheerio.load(html);
   const pageUrls: string[] = [];
   const seen = new Set<string>();
+  const normalizedSource = normalizeMomongaHttps(sourceUrl);
+  let baseOrigin = 'https://momon-ga.la';
+  try {
+    baseOrigin = new URL(normalizedSource).origin;
+  } catch {
+    baseOrigin = 'https://momon-ga.la';
+  }
+  const resolvedReferer = /momonga-km\.com/i.test(baseOrigin)
+    ? 'https://momonga-km.com/'
+    : /momon-ga\.com/i.test(baseOrigin)
+      ? 'https://momon-ga.com/'
+      : 'https://momon-ga.la/';
 
   const collectImg = ($img: cheerio.Cheerio<any>) => {
-    const raw =
-      $img.attr('data-src') ||
-      $img.attr('data-original') ||
-      $img.attr('src') ||
-      '';
-    const abs = normalizeMomongaHttps(toAbsoluteUrl(raw, 'https://momon-ga.com'));
-    if (abs && isSafeHttpUrl(abs) && !seen.has(abs)) {
-      seen.add(abs);
-      pageUrls.push(abs);
+    const candidates = [
+      $img.attr('data-src'),
+      $img.attr('data-lazy-src'),
+      $img.attr('data-original'),
+      $img.attr('src'),
+    ];
+    for (const raw of candidates) {
+      if (!raw) continue;
+      const trimmed = raw.trim();
+      if (!trimmed || /^data:/i.test(trimmed)) continue;
+      const abs = normalizeMomongaHttps(toAbsoluteUrl(trimmed, baseOrigin));
+      if (abs && isSafeHttpUrl(abs) && !seen.has(abs)) {
+        seen.add(abs);
+        pageUrls.push(abs);
+      }
+      break;
     }
   };
 
+  // Legacy momon-ga.com gallery images first
   $('#post-hentai img, .post-hentai img, .entry-content img').each((_i, el) => {
     const $img = $(el);
     const src = ($img.attr('src') ?? '') + ($img.attr('data-src') ?? '');
@@ -573,28 +652,64 @@ export function parseMomongaDetailFromHtml(
     });
   }
 
+  // momonga-km.com (.entry-content img, DMM doujin-assets / wp-content uploads)
+  if (pageUrls.length === 0) {
+    $('.entry-content img, .article-content img').each((_i, el) => {
+      collectImg($(el));
+    });
+    if (pageUrls.length === 0) {
+      $('.eye-catch img').each((_i, el) => {
+        collectImg($(el));
+      });
+    }
+  }
+
+  // Deduplicate redundant WP eye-catch *pl.jpg when doujin-assets.dmm.co.jp already includes *pl.jpg or sample pages
+  let filteredPages = pageUrls;
+  const hasDmmAssets = pageUrls.some((u) =>
+    /(?:doujin-assets|pics)\.dmm\.co\.jp/i.test(u),
+  );
+  if (hasDmmAssets) {
+    const dmmCoverNames = new Set(
+      pageUrls
+        .filter((u) => /(?:doujin-assets|pics)\.dmm\.co\.jp/i.test(u))
+        .map((u) => u.split('/').pop()?.toLowerCase() ?? '')
+        .filter((name) => /pl\.(?:jpg|jpeg|png|webp)$/i.test(name)),
+    );
+    filteredPages = pageUrls.filter((u) => {
+      if (!/momonga-km\.com\/wp-content\/uploads\//i.test(u)) return true;
+      const fname = u.split('/').pop()?.toLowerCase() ?? '';
+      if (dmmCoverNames.has(fname)) return false;
+      if (/pl\.(?:jpg|jpeg|png|webp)$/i.test(fname) && dmmCoverNames.size > 0) return false;
+      return true;
+    });
+  }
+
   const title = (
+    $('h1.entry-title').first().text().trim() ||
     $('h1').first().text().trim() ||
     $('meta[property="og:title"]').attr('content')?.trim() ||
     $('title').text().trim() ||
     '漫画'
   )
-    .replace(/\s*\|\s*モモンガッ!!.*$/i, '')
+    .replace(/\s*\|\s*(?:無料エロ漫画\s*momon:GA|モモンガッ!!).*$/i, '')
     .trim();
 
-  const artist = $('a[href*="/cartoonist/"]').first().text().trim() || undefined;
+  const artist =
+    $('.entry-categories a, a[href*="/cartoonist/"]').first().text().trim() || undefined;
   const tags: string[] = [];
-  $('a[href*="/tag/"], a[href*="/genre/"]').each((_i, el) => {
+  $('.entry-tags a, a[href*="/tag/"], a[href*="/genre/"]').each((_i, el) => {
     const t = $(el).text().trim();
     if (t && !tags.includes(t)) tags.push(t);
   });
 
   return {
     title,
-    url: normalizeMomongaHttps(sourceUrl),
+    url: normalizedSource,
     artist,
     tags,
-    pageUrls,
+    pageUrls: filteredPages,
+    referer: resolvedReferer,
   };
 }
 

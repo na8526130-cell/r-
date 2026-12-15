@@ -237,7 +237,12 @@ export function BooruView({
 
   const handleSearch = (e: FormEvent) => {
     e.preventDefault();
-    const nextTags = inputTags.trim();
+    const nextTags = inputTags
+      .trim()
+      .split(/[\s,、]+/)
+      .filter(Boolean)
+      .join(' ');
+    setInputTags(nextTags);
     setTags(nextTags);
     setPage(1);
     void fetchList({ tags: nextTags, page: 1 });
@@ -245,7 +250,7 @@ export function BooruView({
 
   const applyTag = (tag: string, append = false) => {
     const next = append
-      ? Array.from(new Set([...inputTags.trim().split(/\s+/).filter(Boolean), tag])).join(' ')
+      ? Array.from(new Set([...inputTags.trim().split(/[\s,、]+/).filter(Boolean), tag])).join(' ')
       : tag;
     setInputTags(next);
     setTags(next);
